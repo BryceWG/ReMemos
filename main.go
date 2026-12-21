@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"rememos/internal/config"
+	"rememos/internal/fonts"
 	rememosui "rememos/internal/ui"
 	"rememos/internal/version"
 )
@@ -29,6 +30,9 @@ func main() {
 	rememosui.ApplyThemeSource(cfg.Theme)
 
 	mygo.App.WhenReady(func() {
+		if _, err := fonts.LoadInstalled(ui.RegisterFont); err != nil {
+			log.Printf("load installed fonts failed: %v", err)
+		}
 		state := rememosui.NewAppState(cfg, mygo.Theme.IsDark())
 
 		// Apply our custom app icon to macOS Dock & desktop windows.
