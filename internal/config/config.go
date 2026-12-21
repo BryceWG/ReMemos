@@ -19,6 +19,56 @@ const (
 	ThemeDark   ThemeMode = "dark"
 )
 
+// AIProviderConfig stores endpoint credentials and default model for one OpenAI-compatible service.
+type AIProviderConfig struct {
+	Provider string `json:"provider,omitempty"`
+	BaseURL  string `json:"baseUrl,omitempty"`
+	APIKey   string `json:"apiKey,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
+// AIConfig stores chat model, embedding model, and image-embedding settings.
+type AIConfig struct {
+	Chat              AIProviderConfig `json:"chat,omitempty"`
+	Embedding         AIProviderConfig `json:"embedding,omitempty"`
+	EmbedReuseChatKey *bool            `json:"embedReuseChatKey,omitempty"`
+	EmbedImages       bool             `json:"embedImages,omitempty"`
+}
+
+// ShouldReuseChatKey reports whether Embedding reuses the Chat endpoint & API key (default true).
+func (a AIConfig) ShouldReuseChatKey() bool {
+	if a.EmbedReuseChatKey == nil {
+		return true
+	}
+	return *a.EmbedReuseChatKey
+}
+
+// EffectiveEmbedBaseURL returns the embedding endpoint URL (falling back to Chat BaseURL when reuse is enabled).
+func (a AIConfig) EffectiveEmbedBaseURL() string {
+	if a.ShouldReuseChatKey() {
+		return strings.TrimRight(strings.TrimSpace(a.Chat.BaseURL), "/")
+	}
+	return strings.TrimRight(strings.TrimSpace(a.Embedding.BaseURL), "/")
+}
+
+// EffectiveEmbedAPIKey returns the embedding API key (falling back to Chat APIKey when reuse is enabled).
+func (a AIConfig) EffectiveEmbedAPIKey() string {
+	if a.ShouldReuseChatKey() {
+		return strings.TrimSpace(a.Chat.APIKey)
+	}
+	return strings.TrimSpace(a.Embedding.APIKey)
+}
+
+// ChatConfigured reports whether the chat model endpoint & model name are ready.
+func (a AIConfig) ChatConfigured() bool {
+	return strings.TrimSpace(a.Chat.BaseURL) != "" && strings.TrimSpace(a.Chat.Model) != ""
+}
+
+// EmbedConfigured reports whether the embedding endpoint & model name are ready.
+func (a AIConfig) EmbedConfigured() bool {
+	return a.EffectiveEmbedBaseURL() != "" && strings.TrimSpace(a.Embedding.Model) != ""
+}
+
 // Config persists local desktop client settings on disk.
 type Config struct {
 	ServerURL          string    `json:"serverUrl"`
@@ -36,11 +86,14 @@ type Config struct {
 	SortBy             string    `json:"sortBy,omitempty"`
 	SortDesc           *bool     `json:"sortDesc,omitempty"`
 	ComposerPreview    bool      `json:"composerPreview,omitempty"`
+	CollapseHeight     *int      `json:"collapseHeight,omitempty"`
 	AutoCheckUpdate    *bool     `json:"autoCheckUpdate,omitempty"`
 	UpdateCheckURL     string    `json:"updateCheckUrl,omitempty"`
+	AI                 AIConfig  `json:"ai,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
 
 // Default returns sensible initial settings for a new installation.
 func Default() Config {
@@ -58,8 +111,22 @@ func Default() Config {
 		SortBy:             "create_time",
 		SortDesc:           boolPtr(true),
 		ComposerPreview:    false,
+		CollapseHeight:     intPtr(360),
 		AutoCheckUpdate:    boolPtr(true),
+		AI: AIConfig{
+			Chat:              AIProviderConfig{Provider: "openai", BaseURL: "https://api.openai.com/v1"},
+			Embedding:         AIProviderConfig{Provider: "openai", BaseURL: "https://api.openai.com/v1"},
+			EmbedReuseChatKey: boolPtr(true),
+		},
 	}
+}
+
+// EffectiveCollapseHeight returns the configured auto-collapse height in pixels (0 disables collapsing).
+func (c Config) EffectiveCollapseHeight() int {
+	if c.CollapseHeight == nil {
+		return 360
+	}
+	return *c.CollapseHeight
 }
 
 // ShouldPreserveLineBreaks returns whether soft breaks render as line breaks (default true).
@@ -126,10 +193,28 @@ func (c *Config) NormalizeDefaults() {
 	if c.SortDesc == nil {
 		c.SortDesc = boolPtr(true)
 	}
+	if c.CollapseHeight == nil {
+		c.CollapseHeight = intPtr(360)
+	} else if *c.CollapseHeight < 0 {
+		c.CollapseHeight = intPtr(0)
+	} else if *c.CollapseHeight > 0 && *c.CollapseHeight < 140 {
+		c.CollapseHeight = intPtr(140)
+	} else if *c.CollapseHeight > 1600 {
+		c.CollapseHeight = intPtr(1600)
+	}
 	if c.AutoCheckUpdate == nil {
 		c.AutoCheckUpdate = boolPtr(true)
 	}
 	c.UpdateCheckURL = strings.TrimSpace(c.UpdateCheckURL)
+	c.AI.Chat.BaseURL = strings.TrimRight(strings.TrimSpace(c.AI.Chat.BaseURL), "/")
+	c.AI.Chat.APIKey = strings.TrimSpace(c.AI.Chat.APIKey)
+	c.AI.Chat.Model = strings.TrimSpace(c.AI.Chat.Model)
+	c.AI.Embedding.BaseURL = strings.TrimRight(strings.TrimSpace(c.AI.Embedding.BaseURL), "/")
+	c.AI.Embedding.APIKey = strings.TrimSpace(c.AI.Embedding.APIKey)
+	c.AI.Embedding.Model = strings.TrimSpace(c.AI.Embedding.Model)
+	if c.AI.EmbedReuseChatKey == nil {
+		c.AI.EmbedReuseChatKey = boolPtr(true)
+	}
 }
 
 // NormalizeServerURL validates and normalizes a Memos server base URL.
