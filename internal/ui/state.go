@@ -16,6 +16,7 @@ import (
 	"rememos/internal/ai"
 	"rememos/internal/cache"
 	"rememos/internal/config"
+	"rememos/internal/fonts"
 	"rememos/internal/memos"
 	"rememos/internal/updater"
 	"rememos/internal/vectorstore"
@@ -94,11 +95,17 @@ type AppState struct {
 	Syncing      *ui.Signal[bool]
 	LastSyncedAt *ui.Signal[string]
 
-	// Live typography & reading preferences (persist to config.json on change).
-	UIFontSize     *ui.Signal[int]
-	EditorFontSize *ui.Signal[int]
-	NoteFontSize   *ui.Signal[int]
-	PreserveBreaks *ui.Signal[bool]
+	// Live typography, font families & reading preferences (persist to config.json on change).
+	UIFontSize        *ui.Signal[int]
+	EditorFontSize    *ui.Signal[int]
+	NoteFontSize      *ui.Signal[int]
+	PreserveBreaks    *ui.Signal[bool]
+	UIFontFamily      *ui.Signal[string]
+	EditorFontFamily  *ui.Signal[string]
+	NoteFontFamily    *ui.Signal[string]
+	CodeFontFamily    *ui.Signal[string]
+	FontsVersion      *ui.Signal[int]
+	DownloadingFontID *ui.Signal[string]
 
 	// Visible filtered timeline memos + pagination.
 	Memos        *ui.Signal[[]memos.Memo]
@@ -175,6 +182,7 @@ type AppState struct {
 	AIFormatBusy       *ui.Signal[bool]
 	AIFormatUndoText   *ui.Signal[string]
 	AIFormatUndoTarget *ui.Signal[string]
+	AIActionLabel      *ui.Signal[string]
 	AITagModalOpen     *ui.Signal[bool]
 	AITagTargetMemo    *ui.Signal[*memos.Memo]
 	AITagLoading       *ui.Signal[bool]
@@ -218,7 +226,7 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		imgFailed:          make(map[string]time.Time),
 		imgSem:             make(chan struct{}, maxConcurrentDecode),
 		ImgVer:             ui.NewSignal(0),
-		Config:             ui.NewSignal(cfg),
+		Config:             ui.NewSignalFunc(cfg, nil),
 		DarkMode:           ui.NewSignal(initialDark),
 		User:               ui.NewSignal[*memos.User](nil),
 		OfflineMode:        ui.NewSignal(false),
@@ -228,6 +236,12 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		EditorFontSize:     ui.NewSignal(cfg.EditorFontSize),
 		NoteFontSize:       ui.NewSignal(cfg.NoteFontSize),
 		PreserveBreaks:     ui.NewSignal(cfg.ShouldPreserveLineBreaks()),
+		UIFontFamily:       ui.NewSignal(cfg.UIFontFamily),
+		EditorFontFamily:   ui.NewSignal(cfg.EditorFontFamily),
+		NoteFontFamily:     ui.NewSignal(cfg.NoteFontFamily),
+		CodeFontFamily:     ui.NewSignal(cfg.CodeFontFamily),
+		FontsVersion:       ui.NewSignal(0),
+		DownloadingFontID:  ui.NewSignal(""),
 		Memos:              ui.NewSignalFunc[[]memos.Memo](nil, nil),
 		TotalMatched:       ui.NewSignal(0),
 		VisibleLimit:       ui.NewSignal(defaultVisiblePage),
@@ -284,6 +298,7 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		AIFormatBusy:       ui.NewSignal(false),
 		AIFormatUndoText:   ui.NewSignal(""),
 		AIFormatUndoTarget: ui.NewSignal(""),
+		AIActionLabel:      ui.NewSignal("排版"),
 		AITagModalOpen:     ui.NewSignal(false),
 		AITagTargetMemo:    ui.NewSignal[*memos.Memo](nil),
 		AITagLoading:       ui.NewSignal(false),
@@ -719,6 +734,151 @@ func (a *AppState) UpdateTypography(uiSize, editorSize, noteSize int, preserveBr
 	a.PreserveBreaks.Set(cfg.ShouldPreserveLineBreaks())
 	a.Config.Set(cfg)
 	_ = config.Save(cfg)
+}
+
+// FontFamilyForRole returns the currently active font family for the given functional role.
+func (a *AppState) FontFamilyForRole(role fonts.Role) string {
+	switch role {
+	case fonts.RoleUI:
+		return a.UIFontFamily.Get()
+	case fonts.RoleEditor:
+		return a.EditorFontFamily.Get()
+	case fonts.RoleNote:
+		return a.NoteFontFamily.Get()
+	case fonts.RoleCode:
+		return a.CodeFontFamily.Get()
+	default:
+		return ""
+	}
+}
+
+// UpdateFontFamily sets and persists the font family for a specific functional role (empty = system default).
+func (a *AppState) UpdateFontFamily(role fonts.Role, family string) {
+	family = strings.TrimSpace(family)
+	cfg := a.Config.Peek()
+	switch role {
+	case fonts.RoleUI:
+		cfg.UIFontFamily = family
+		a.UIFontFamily.Set(family)
+	case fonts.RoleEditor:
+		cfg.EditorFontFamily = family
+		a.EditorFontFamily.Set(family)
+	case fonts.RoleNote:
+		cfg.NoteFontFamily = family
+		a.NoteFontFamily.Set(family)
+	case fonts.RoleCode:
+		cfg.CodeFontFamily = family
+		a.CodeFontFamily.Set(family)
+	default:
+		return
+	}
+	cfg.NormalizeDefaults()
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+}
+
+// ResetFontFamilies resets all four functional font roles back to system defaults.
+func (a *AppState) ResetFontFamilies() {
+	cfg := a.Config.Peek()
+	cfg.UIFontFamily = ""
+	cfg.EditorFontFamily = ""
+	cfg.NoteFontFamily = ""
+	cfg.CodeFontFamily = ""
+	cfg.NormalizeDefaults()
+	a.UIFontFamily.Set("")
+	a.EditorFontFamily.Set("")
+	a.NoteFontFamily.Set("")
+	a.CodeFontFamily.Set("")
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+	a.Toast("已恢复全部字体为系统默认")
+}
+
+// DownloadCuratedFont downloads an open-source font from the curated catalog, registers it live,
+// and optionally applies it to applyRole.
+func (a *AppState) DownloadCuratedFont(spec fonts.FontSpec, applyRole fonts.Role) {
+	if a.DownloadingFontID.Peek() != "" {
+		a.Toast("正在下载字体，请稍候...")
+		return
+	}
+	a.DownloadingFontID.Set(spec.ID)
+	a.runAsync("下载字体 "+spec.Name, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		data, _, err := fonts.Download(ctx, spec, nil)
+		a.post(func() {
+			a.DownloadingFontID.Set("")
+			if err != nil {
+				a.showError("下载字体失败: " + err.Error())
+				return
+			}
+			if regErr := ui.RegisterFont(data, spec.Family); regErr != nil {
+				a.showError("注册字体失败: " + regErr.Error())
+				return
+			}
+			a.FontsVersion.Set(a.FontsVersion.Peek() + 1)
+			if applyRole != "" {
+				a.UpdateFontFamily(applyRole, spec.Family)
+				a.Toast(fmt.Sprintf("已安装并应用字体「%s」", spec.Name))
+			} else {
+				a.Toast(fmt.Sprintf("已安装字体「%s」", spec.Name))
+			}
+		})
+	})
+}
+
+// ImportLocalFont opens a native file picker for .ttf/.otf/.ttc files, copies the font into
+// the local font store, registers it live, and applies it to applyRole.
+func (a *AppState) ImportLocalFont(applyRole fonts.Role) {
+	a.runAsync("导入本地字体", func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title: "选择本地字体文件 (.ttf / .otf / .ttc)",
+			Filters: []mygo.FileFilter{
+				{Name: "字体文件", Extensions: []string{"ttf", "otf", "ttc"}},
+			},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		family, data, err := fonts.ImportLocalFile(paths[0])
+		a.post(func() {
+			if err != nil {
+				a.showError("导入字体失败: " + err.Error())
+				return
+			}
+			if regErr := ui.RegisterFont(data, family); regErr != nil {
+				a.showError("注册字体失败: " + regErr.Error())
+				return
+			}
+			a.FontsVersion.Set(a.FontsVersion.Peek() + 1)
+			if applyRole != "" {
+				a.UpdateFontFamily(applyRole, family)
+			}
+			a.Toast(fmt.Sprintf("已导入并应用本地字体「%s」", family))
+		})
+	})
+}
+
+// DeleteCuratedFont removes a downloaded curated font from local disk and clears any role using it.
+func (a *AppState) DeleteCuratedFont(spec fonts.FontSpec) {
+	if err := fonts.DeleteInstalled(spec); err != nil {
+		a.showError("删除字体失败: " + err.Error())
+		return
+	}
+	if a.UIFontFamily.Peek() == spec.Family {
+		a.UpdateFontFamily(fonts.RoleUI, "")
+	}
+	if a.EditorFontFamily.Peek() == spec.Family {
+		a.UpdateFontFamily(fonts.RoleEditor, "")
+	}
+	if a.NoteFontFamily.Peek() == spec.Family {
+		a.UpdateFontFamily(fonts.RoleNote, "")
+	}
+	if a.CodeFontFamily.Peek() == spec.Family {
+		a.UpdateFontFamily(fonts.RoleCode, "")
+	}
+	a.FontsVersion.Set(a.FontsVersion.Peek() + 1)
+	a.Toast(fmt.Sprintf("已移除字体「%s」", spec.Name))
 }
 
 // UpdateEditorPrefs persists default visibility and page size changes.

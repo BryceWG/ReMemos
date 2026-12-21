@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -46,7 +47,6 @@ func renderReadingOverlay(state *AppState) {
 				m := *mp
 				uiSize := float32(state.UIFontSize.Get())
 				noteSize := state.NoteFontSize.Get()
-				preserve := state.PreserveBreaks.Get()
 				dateLabel := memos.FormatMemoDate(m.Timestamp(), time.Now())
 				fullTS := ""
 				if !m.Timestamp().IsZero() {
@@ -147,14 +147,9 @@ func renderReadingOverlay(state *AppState) {
 					// Scrollable full memo body
 					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
 						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(14), s.Padding(4, 2, 12, 2)).Children(func() {
-							mdOpts := markdown.Options{
-								Theme:              buildMarkdownTheme(noteSize + 1),
-								PreserveLineBreaks: preserve,
-								LoadImage:          state.LoadMarkdownImage,
-								OnTask: func(line int, checked bool) {
-									state.ToggleTask(m, line, checked)
-								},
-							}
+							mdOpts := buildMarkdownOptions(state, noteSize+1, func(line int, checked bool) {
+								state.ToggleTask(m, line, checked)
+							})
 							mdEl := markdown.View(m.Content, &mdOpts)
 							mdEl.Style(s.Width(s.Fill), s.MinWidth(0))
 
@@ -375,6 +370,10 @@ func renderAISettingsTab(state *AppState) {
 	embedFetchMsgSig := ui.NewSignal("")
 	embedImagesSig := ui.NewSignal(cfg.EmbedImages)
 
+	editingPresetIDSig := ui.NewSignal("")
+	presetNameSig := ui.NewSignal("")
+	presetPromptSig := ui.NewSignal("")
+
 	saveCurrent := func() {
 		reuse := embedReuseSig.Peek()
 		next := config.AIConfig{
@@ -392,6 +391,7 @@ func renderAISettingsTab(state *AppState) {
 			},
 			EmbedReuseChatKey: &reuse,
 			EmbedImages:       embedImagesSig.Peek(),
+			PolishPresets:     state.Config.Peek().AI.EffectivePolishPresets(),
 		}
 		if err := state.SaveAIConfig(next); err != nil {
 			state.showError("保存 AI 配置失败: " + err.Error())
@@ -407,7 +407,7 @@ func renderAISettingsTab(state *AppState) {
 
 				ui.Column().Style(s.Gap(2)).Children(func() {
 					ui.Text("对话模型（OpenAI 兼容接口）").Style(s.FontSize(uiSize+2), s.FontWeight(s.Semibold), s.TextColor(colorText))
-					ui.Text("用于智能标签建议、Markdown 排版优化以及可选的图片内容描述。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+					ui.Text("用于智能标签建议、Markdown 排版优化、多风格 AI 润色以及可选的图片内容描述。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
 				})
 
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
@@ -666,6 +666,141 @@ func renderAISettingsTab(state *AppState) {
 						})
 					})
 					ui.Button("保存 Embedding 配置").Style(styleAccentButton, s.FontSize(13)).OnClick(saveCurrent)
+				})
+			})
+		})
+
+		// Card 3: AI Polish Prompt Presets
+		ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				presets := state.Config.Get().AI.EffectivePolishPresets()
+				editingID := editingPresetIDSig.Get()
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("AI 润色预设（Prompt 模板）").Style(s.FontSize(uiSize+2), s.FontWeight(s.Semibold), s.TextColor(colorText))
+						ui.Text("在编辑器点击「AI 润色」即可一键触发对应风格，自动保留 #标签、链接与代码块。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+					})
+					ui.Button("恢复默认预设").Style(styleGhostButton, s.FontSize(uiSize-1)).OnClick(func() {
+						editingPresetIDSig.Set("")
+						presetNameSig.Set("")
+						presetPromptSig.Set("")
+						_ = state.SavePolishPresets(config.DefaultPolishPresets())
+					})
+				})
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					for idx, p := range presets {
+						item := p
+						i := idx
+						borderCol := colorBorder
+						if editingID == item.ID {
+							borderCol = colorAccent
+						}
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Padding(10, 12),
+							s.Radius(9),
+							s.Background(colorSubtleBg),
+							s.BorderWidth(1),
+							s.BorderColor(borderCol),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(10),
+						).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+								ui.Text(item.Name).Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorText))
+								ui.Text(item.Prompt).Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted), s.MaxLines(2))
+							})
+							ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+								ui.Button("编辑").Style(styleSecondaryButton, s.FontSize(uiSize-1), s.Padding(3, 9)).OnClick(func() {
+									editingPresetIDSig.Set(item.ID)
+									presetNameSig.Set(item.Name)
+									presetPromptSig.Set(item.Prompt)
+								})
+								if len(presets) > 1 {
+									ui.Button("删除").Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 8), s.TextColor(colorDanger)).OnClick(func() {
+										next := make([]config.PolishPreset, 0, len(presets)-1)
+										for j, cur := range presets {
+											if j != i {
+												next = append(next, cur)
+											}
+										}
+										if editingPresetIDSig.Peek() == item.ID {
+											editingPresetIDSig.Set("")
+											presetNameSig.Set("")
+											presetPromptSig.Set("")
+										}
+										_ = state.SavePolishPresets(next)
+									})
+								}
+							})
+						})
+					}
+				})
+			})
+
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Dynamic(func() {
+					uiSize := float32(state.UIFontSize.Get())
+					title := "新增润色预设"
+					if editingPresetIDSig.Get() != "" {
+						title = "编辑润色预设"
+					}
+					ui.Text(title).Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorText))
+				})
+				ui.TextInput(presetNameSig).Placeholder("预设名称，例如：学术严谨 / 社交媒体 / 极简摘要").Style(s.Width(s.Fill))
+				ui.TextArea(presetPromptSig).Placeholder("输入润色要求（Prompt），例如：将文字改写得更凝练有节奏感，保留核心观点...").Lines(3, 6).Style(s.Width(s.Fill))
+				ui.Dynamic(func() {
+					uiSize := float32(state.UIFontSize.Get())
+					editingID := editingPresetIDSig.Get()
+					btnLabel := "新增预设"
+					if editingID != "" {
+						btnLabel = "保存修改"
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+						if editingID != "" {
+							ui.Button("取消编辑").Style(styleGhostButton, s.FontSize(uiSize-1)).OnClick(func() {
+								editingPresetIDSig.Set("")
+								presetNameSig.Set("")
+								presetPromptSig.Set("")
+							})
+						}
+						ui.Button(btnLabel).Style(styleAccentButton, s.FontSize(uiSize-1)).OnClick(func() {
+							name := strings.TrimSpace(presetNameSig.Peek())
+							prompt := strings.TrimSpace(presetPromptSig.Peek())
+							if name == "" || prompt == "" {
+								state.Toast("请填写预设名称和润色 Prompt")
+								return
+							}
+							cur := append([]config.PolishPreset(nil), state.Config.Peek().AI.EffectivePolishPresets()...)
+							if editingID != "" {
+								for i := range cur {
+									if cur[i].ID == editingID {
+										cur[i].Name = name
+										cur[i].Prompt = prompt
+										break
+									}
+								}
+							} else {
+								cur = append(cur, config.PolishPreset{
+									ID:     fmt.Sprintf("custom-%d", time.Now().UnixNano()),
+									Name:   name,
+									Prompt: prompt,
+								})
+							}
+							if err := state.SavePolishPresets(cur); err != nil {
+								state.showError("保存润色预设失败: " + err.Error())
+								return
+							}
+							editingPresetIDSig.Set("")
+							presetNameSig.Set("")
+							presetPromptSig.Set("")
+						})
+					})
 				})
 			})
 		})

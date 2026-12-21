@@ -10,6 +10,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 	"rememos/internal/memos"
 )
 
@@ -79,9 +80,11 @@ func buildMemoMenu(state *AppState, m memos.Memo) func(menu *ui.Menu) {
 	}
 }
 
-// buildMarkdownTheme creates a Memos-aligned markdown theme respecting live NoteFontSize.
-func buildMarkdownTheme(noteSize int) *markdown.Theme {
+// buildMarkdownTheme creates a Memos-aligned markdown theme respecting live NoteFontSize & font families.
+func buildMarkdownTheme(noteSize int, noteFont, codeFont string) *markdown.Theme {
 	return &markdown.Theme{
+		Font:                noteFont,
+		CodeFont:            codeFont,
 		FontSize:            float32(noteSize),
 		LineHeight:          1.62,
 		Text:                colorText,
@@ -97,6 +100,49 @@ func buildMarkdownTheme(noteSize int) *markdown.Theme {
 		QuoteText:           colorTextMuted,
 		TableBorder:         colorBorder,
 		Checkbox:            colorAccent,
+	}
+}
+
+// markdownThematicBreakBlock fixes MyGo's default ThematicBreak renderer whose 1px rule Box
+// lacked style.Width(style.Fill) and collapsed to 0px width.
+func markdownThematicBreakBlock(ruleColor s.Color) func(*parser.Document, int) bool {
+	return func(d *parser.Document, i int) bool {
+		if d.Block(i).Kind != parser.ThematicBreak {
+			return false
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Padding(8, 0)).Children(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ruleColor))
+		})
+		return true
+	}
+}
+
+// buildMarkdownOptions builds unified markdown.Options with custom fonts and the horizontal-rule fix.
+func buildMarkdownOptions(state *AppState, noteSize int, onTask func(int, bool)) markdown.Options {
+	noteFont := state.NoteFontFamily.Get()
+	codeFont := state.CodeFontFamily.Get()
+	return markdown.Options{
+		Theme:              buildMarkdownTheme(noteSize, noteFont, codeFont),
+		PreserveLineBreaks: state.PreserveBreaks.Get(),
+		LoadImage:          state.LoadMarkdownImage,
+		OnTask:             onTask,
+		Block:              markdownThematicBreakBlock(colorBorder),
+	}
+}
+
+func buildPolishMenu(state *AppState) func(*ui.Menu) {
+	return func(menu *ui.Menu) {
+		presets := state.Config.Peek().AI.EffectivePolishPresets()
+		for _, p := range presets {
+			preset := p
+			menu.Item(preset.Name).OnClick(func() {
+				state.PolishActiveDraft(preset)
+			})
+		}
+		menu.Separator()
+		menu.Item("管理润色预设...").OnClick(func() {
+			state.OpenSettings(TabAI)
+		})
 	}
 }
 
@@ -245,16 +291,25 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 		ui.Show(isEditing, func() {
 			ui.Dynamic(func() {
 				edSize := float32(state.EditorFontSize.Get())
+				edFont := state.EditorFontFamily.Get()
 				uiSize := float32(state.UIFontSize.Get())
 				formatBusy := state.AIFormatBusy.Get()
+				actionLbl := state.AIActionLabel.Get()
+				if actionLbl == "" {
+					actionLbl = "排版"
+				}
 				hasUndo := state.AIFormatUndoText.Get() != "" && state.AIFormatUndoTarget.Get() == "edit"
 				ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+					taStyle := []s.Attr{s.Width(s.Fill), s.FontSize(edSize)}
+					if edFont != "" {
+						taStyle = append(taStyle, s.Font(edFont))
+					}
 					ui.TextArea(state.EditingDraft).
 						Lines(3, 14).
 						OnSubmit(func() { state.SaveEdit(m) }).
-						Style(s.Width(s.Fill), s.FontSize(edSize))
+						Style(taStyle...)
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill), s.Wrap(true)).Children(func() {
-						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
 							ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(3, 8), s.Align(s.Center)).
 								Tooltip("AI 参考已有标签生成标签建议").
 								OnClick(func() { state.RequestAITagSuggestions(nil) }).
@@ -263,7 +318,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 									ui.Text("AI 标签").Style(s.FontSize(uiSize - 1))
 								})
 							fmtLbl := "AI 排版"
-							if formatBusy {
+							if formatBusy && actionLbl == "排版" {
 								fmtLbl = "排版中..."
 							}
 							ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(3, 8), s.Align(s.Center)).
@@ -273,8 +328,22 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 									ui.Icon(iconWand).Style(s.Width(12), s.Height(12))
 									ui.Text(fmtLbl).Style(s.FontSize(uiSize - 1))
 								})
+							polLbl := "AI 润色"
+							if formatBusy && actionLbl == "润色" {
+								polLbl = "润色中..."
+							}
+							polishBtn := ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(3, 8), s.Align(s.Center)).
+								Tooltip("按预设风格润色笔记文字").
+								Children(func() {
+									ui.Icon(iconFeather).Style(s.Width(12), s.Height(12))
+									ui.Text(polLbl).Style(s.FontSize(uiSize - 1))
+									ui.Icon(iconChevronDown).Style(s.Width(10), s.Height(10))
+								})
+							polishBtn.PopoverMenuButton(buildPolishMenu(state), ui.PopoverMenuButtonOptions{
+								Placement: ui.Placement{Align: s.Start},
+							})
 							if hasUndo {
-								ui.Button("撤销排版").Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 7)).OnClick(func() {
+								ui.Button("撤销"+actionLbl).Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 7)).OnClick(func() {
 									state.UndoAIFormat()
 								})
 							}
@@ -294,7 +363,6 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 			ui.Dynamic(func() {
 				noteSize := state.NoteFontSize.Get()
 				uiSize := float32(state.UIFontSize.Get())
-				preserve := state.PreserveBreaks.Get()
 				collapseH := state.CollapseHeight.Get()
 				cols := state.TimelineCols.Get()
 				expandedMap := state.ExpandedMemos.Get()
@@ -302,14 +370,9 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 
 				shouldCollapse := collapseH > 0 && estimateMemoBodyHeight(m.Content, noteSize, cols) > collapseH
 
-				mdOpts := markdown.Options{
-					Theme:              buildMarkdownTheme(noteSize),
-					PreserveLineBreaks: preserve,
-					LoadImage:          state.LoadMarkdownImage,
-					OnTask: func(line int, checked bool) {
-						state.ToggleTask(m, line, checked)
-					},
-				}
+				mdOpts := buildMarkdownOptions(state, noteSize, func(line int, checked bool) {
+					state.ToggleTask(m, line, checked)
+				})
 
 				collapseBtnStyle := s.Of(
 					s.Gap(4),

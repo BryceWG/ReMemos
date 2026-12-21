@@ -151,12 +151,14 @@ func shareThemeByID(id string) shareTheme {
 }
 
 type shareCardOptions struct {
-	ShowDate      bool
-	ShowTags      bool
-	ShowWatermark bool
-	AuthorName    string
-	NoteFontSize  int
-	PreserveBreak bool
+	ShowDate       bool
+	ShowTags       bool
+	ShowWatermark  bool
+	AuthorName     string
+	NoteFontSize   int
+	NoteFontFamily string
+	CodeFontFamily string
+	PreserveBreak  bool
 }
 
 // OpenShareModal opens the share-as-image preview & export dialog for a memo.
@@ -184,12 +186,14 @@ func (a *AppState) currentShareOptions() shareCardOptions {
 		noteSize = 14
 	}
 	return shareCardOptions{
-		ShowDate:      a.ShareShowDate.Peek(),
-		ShowTags:      a.ShareShowTags.Peek(),
-		ShowWatermark: a.ShareShowWatermark.Peek(),
-		AuthorName:    author,
-		NoteFontSize:  noteSize,
-		PreserveBreak: a.PreserveBreaks.Peek(),
+		ShowDate:       a.ShareShowDate.Peek(),
+		ShowTags:       a.ShareShowTags.Peek(),
+		ShowWatermark:  a.ShareShowWatermark.Peek(),
+		AuthorName:     author,
+		NoteFontSize:   noteSize,
+		NoteFontFamily: a.NoteFontFamily.Peek(),
+		CodeFontFamily: a.CodeFontFamily.Peek(),
+		PreserveBreak:  a.PreserveBreaks.Peek(),
 	}
 }
 
@@ -282,6 +286,8 @@ func renderShareCardGraphic(m memos.Memo, theme shareTheme, opts shareCardOption
 	wordCount := utf8.RuneCountInString(strings.TrimSpace(m.Content))
 
 	mdTheme := &markdown.Theme{
+		Font:                opts.NoteFontFamily,
+		CodeFont:            opts.CodeFontFamily,
 		FontSize:            float32(opts.NoteFontSize),
 		LineHeight:          1.68,
 		Text:                theme.Text,
@@ -302,6 +308,7 @@ func renderShareCardGraphic(m memos.Memo, theme shareTheme, opts shareCardOption
 		Theme:              mdTheme,
 		PreserveLineBreaks: opts.PreserveBreak,
 		LoadImage:          loadImg,
+		Block:              markdownThematicBreakBlock(theme.CardBorder),
 	}
 
 	ui.Column().Style(
@@ -539,12 +546,14 @@ func renderShareModal(state *AppState) {
 					showWatermark := state.ShareShowWatermark.Get()
 					busy := state.ShareExportBusy.Get()
 					opts := shareCardOptions{
-						ShowDate:      showDate,
-						ShowTags:      showTags,
-						ShowWatermark: showWatermark,
-						AuthorName:    state.currentShareOptions().AuthorName,
-						NoteFontSize:  state.NoteFontSize.Get(),
-						PreserveBreak: state.PreserveBreaks.Get(),
+						ShowDate:       showDate,
+						ShowTags:       showTags,
+						ShowWatermark:  showWatermark,
+						AuthorName:     state.currentShareOptions().AuthorName,
+						NoteFontSize:   state.NoteFontSize.Get(),
+						NoteFontFamily: state.NoteFontFamily.Get(),
+						CodeFontFamily: state.CodeFontFamily.Get(),
+						PreserveBreak:  state.PreserveBreaks.Get(),
 					}
 					images := state.shareAttachmentBitmaps(m)
 

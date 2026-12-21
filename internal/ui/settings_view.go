@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -9,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"rememos/internal/config"
+	"rememos/internal/fonts"
 	"rememos/internal/memos"
 	"rememos/internal/version"
 )
@@ -57,7 +59,7 @@ func RenderSettingsView(state *AppState) {
 						icon  *ui.SVG
 					}{
 						{TabAccount, "账号与连接", iconUser},
-						{TabAppearance, "外观与字号", iconType},
+						{TabAppearance, "外观与字体", iconType},
 						{TabEditor, "写作与偏好", iconSliders},
 						{TabAI, "AI 助手", iconSparkles},
 						{TabShortcuts, "快捷键与桌面", iconKeyboard},
@@ -267,6 +269,30 @@ func renderAccountTab(
 }
 
 func renderAppearanceTab(state *AppState) {
+	selectedRoleSig := ui.NewSignal(fonts.RoleNote)
+	fontFilterSig := ui.NewSignal("")
+
+	type roleMeta struct {
+		role     fonts.Role
+		title    string
+		desc     string
+		specimen string
+	}
+	roles := []roleMeta{
+		{fonts.RoleUI, "界面 UI", "侧边栏、菜单与按钮", "时间线 · 标签 · 2026"},
+		{fonts.RoleEditor, "编辑器", "写作输入框与行内编辑", "此刻的想法 #灵感"},
+		{fonts.RoleNote, "笔记正文", "卡片、阅读与分享正文", "落霞与孤鹜齐飞，Abc 123"},
+		{fonts.RoleCode, "代码等宽", "行内代码与代码块", "func main() { return 42 }"},
+	}
+	roleTitle := func(r fonts.Role) string {
+		for _, rm := range roles {
+			if rm.role == r {
+				return rm.title
+			}
+		}
+		return string(r)
+	}
+
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		// Theme selector card
 		ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
@@ -296,6 +322,243 @@ func renderAppearanceTab(state *AppState) {
 						}
 						ui.Button(item.label).Style(st, s.FontSize(uiSize)).OnClick(func() {
 							state.UpdateThemeMode(item.mode)
+						})
+					}
+				})
+			})
+		})
+
+		// Incipit-inspired Per-Role Font Configuration card
+		ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				activeRole := selectedRoleSig.Get()
+				_ = state.FontsVersion.Get()
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("分角色字体配置").Style(s.FontSize(uiSize+2), s.FontWeight(s.Semibold), s.TextColor(colorText))
+						ui.Text("为界面、编辑器、笔记正文与代码块分别指定字体，选择卡片后在下方切换。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+					})
+					ui.Button("全部恢复默认").Style(styleGhostButton, s.FontSize(uiSize-1)).OnClick(func() {
+						state.ResetFontFamilies()
+					})
+				})
+
+				// 4 role specimen choice cards (2x2 layout)
+				for rowStart := 0; rowStart < len(roles); rowStart += 2 {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						for j := rowStart; j < rowStart+2 && j < len(roles); j++ {
+							rm := roles[j]
+							fam := state.FontFamilyForRole(rm.role)
+							displayFam := fam
+							if displayFam == "" {
+								displayFam = "系统默认"
+							}
+							selected := activeRole == rm.role
+							borderCol := colorBorder
+							bg := colorSubtleBg
+							if selected {
+								borderCol = colorAccent
+								bg = colorCard
+							}
+							ui.ButtonBase().Style(
+								s.Grow(1),
+								s.Basis(0),
+								s.MinWidth(0),
+								s.Direction(s.Vertical),
+								s.Align(s.Start),
+								s.Gap(4),
+								s.Padding(10, 12),
+								s.Radius(10),
+								s.Background(bg),
+								s.BorderWidth(1),
+								s.BorderColor(borderCol),
+								s.Hover(s.BorderColor(colorAccent)),
+							).OnClick(func() {
+								selectedRoleSig.Set(rm.role)
+							}).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+									ui.Text(rm.title).Style(s.FontSize(uiSize), s.FontWeight(s.Semibold), s.TextColor(colorText))
+									ui.Text(displayFam).Style(
+										s.FontSize(11),
+										s.Padding(1, 6),
+										s.Radius(5),
+										s.Background(colorTagBg),
+										s.TextColor(colorTagText),
+										s.MaxLines(1),
+									)
+								})
+								specAttrs := []s.Attr{s.FontSize(uiSize + 1), s.TextColor(colorText), s.MaxLines(1)}
+								if fam != "" {
+									specAttrs = append(specAttrs, s.Font(fam))
+								}
+								ui.Text(rm.specimen).Style(specAttrs...)
+								ui.Text(rm.desc).Style(s.FontSize(11), s.TextColor(colorTextFaint))
+							})
+						}
+					})
+				}
+			})
+
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+			// Search & import bar for currently selected role
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.TextInput(fontFilterSig).Placeholder("筛选已安装字体或系统字体...").Style(s.Grow(1), s.MinWidth(180))
+				ui.Button("恢复系统默认").Style(styleSecondaryButton, s.FontSize(12)).OnClick(func() {
+					role := selectedRoleSig.Peek()
+					state.UpdateFontFamily(role, "")
+					state.Toast(fmt.Sprintf("已将「%s」恢复为系统默认字体", roleTitle(role)))
+				})
+				ui.Button("导入本地字体 (.ttf / .otf)").Style(styleSecondaryButton, s.FontSize(12)).OnClick(func() {
+					state.ImportLocalFont(selectedRoleSig.Peek())
+				})
+			})
+
+			// Available installed & system fonts picker
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				activeRole := selectedRoleSig.Get()
+				curFam := state.FontFamilyForRole(activeRole)
+				filter := strings.ToLower(strings.TrimSpace(fontFilterSig.Get()))
+				_ = state.FontsVersion.Get()
+
+				fams := ui.FontFamilies()
+				sort.SliceStable(fams, func(i, j int) bool {
+					if fams[i].Registered != fams[j].Registered {
+						return fams[i].Registered
+					}
+					if activeRole == fonts.RoleCode && fams[i].Monospaced != fams[j].Monospaced {
+						return fams[i].Monospaced
+					}
+					return strings.ToLower(fams[i].Name) < strings.ToLower(fams[j].Name)
+				})
+
+				var matched []ui.FontFamily
+				for _, f := range fams {
+					if filter != "" && !strings.Contains(strings.ToLower(f.Name), filter) {
+						continue
+					}
+					matched = append(matched, f)
+					if len(matched) >= 60 {
+						break
+					}
+				}
+
+				ui.Text(fmt.Sprintf("正在为「%s」选择字体（共展示 %d 项，支持已安装与系统字体）", roleTitle(activeRole), len(matched))).Style(s.FontSize(12), s.TextColor(colorTextMuted))
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(168)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+						sysSt := styleSecondaryButton
+						if curFam == "" {
+							sysSt = styleAccentButton
+						}
+						ui.Button("系统默认").Style(sysSt, s.FontSize(uiSize-1), s.Padding(4, 10)).OnClick(func() {
+							state.UpdateFontFamily(activeRole, "")
+						})
+						for _, f := range matched {
+							fam := f
+							st := styleSecondaryButton
+							if curFam == fam.Name {
+								st = styleAccentButton
+							}
+							label := fam.Name
+							if fam.Registered {
+								label = "★ " + fam.Name
+							}
+							ui.Button(label).Style(st, s.FontSize(uiSize-1), s.Font(fam.Name), s.Padding(4, 10)).OnClick(func() {
+								state.UpdateFontFamily(activeRole, fam.Name)
+							})
+						}
+					})
+				})
+			})
+		})
+
+		// Curated Open-Source Font Library card
+		ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				activeRole := selectedRoleSig.Get()
+				dlID := state.DownloadingFontID.Get()
+				_ = state.FontsVersion.Get()
+
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text("精选开源字体库（OFL 1.1）").Style(s.FontSize(uiSize+2), s.FontWeight(s.Semibold), s.TextColor(colorText))
+					ui.Text(fmt.Sprintf("一键下载安装到本地字体目录，安装后立即生效并自动应用到当前角色「%s」。", roleTitle(activeRole))).Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+				})
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					for _, sp := range fonts.Catalog {
+						spec := sp
+						_, installed := fonts.InstalledPath(spec)
+						downloading := dlID == spec.ID
+						isApplied := state.FontFamilyForRole(activeRole) == spec.Family
+
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Padding(10, 12),
+							s.Radius(10),
+							s.Background(colorSubtleBg),
+							s.BorderWidth(1),
+							s.BorderColor(colorBorder),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(10),
+						).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+								ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+									ui.Text(spec.Name).Style(s.FontSize(uiSize), s.FontWeight(s.Semibold), s.TextColor(colorText))
+									ui.Text(spec.Category).Style(
+										s.FontSize(10),
+										s.Padding(1, 6),
+										s.Radius(4),
+										s.Background(colorCard),
+										s.TextColor(colorTextMuted),
+									)
+									if installed {
+										ui.Text("已安装").Style(
+											s.FontSize(10),
+											s.Padding(1, 6),
+											s.Radius(4),
+											s.Background(colorTagBg),
+											s.TextColor(colorTagText),
+										)
+									}
+								})
+								ui.Text(spec.Description).Style(s.FontSize(11), s.TextColor(colorTextMuted))
+								specAttrs := []s.Attr{s.FontSize(uiSize), s.TextColor(colorText), s.MaxLines(1)}
+								if installed {
+									specAttrs = append(specAttrs, s.Font(spec.Family))
+								}
+								ui.Text(spec.Sample).Style(specAttrs...)
+							})
+
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								if installed {
+									applyLbl := "应用到" + roleTitle(activeRole)
+									applySt := styleSecondaryButton
+									if isApplied {
+										applyLbl = "当前使用中"
+										applySt = styleAccentButton
+									}
+									ui.Button(applyLbl).Style(applySt, s.FontSize(uiSize-1), s.Padding(4, 10)).OnClick(func() {
+										state.UpdateFontFamily(activeRole, spec.Family)
+										state.Toast(fmt.Sprintf("已将「%s」设为 %s", roleTitle(activeRole), spec.Name))
+									})
+									ui.Button("移除").Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(4, 8), s.TextColor(colorDanger)).OnClick(func() {
+										state.DeleteCuratedFont(spec)
+									})
+								} else {
+									lbl := "下载并应用"
+									if downloading {
+										lbl = "下载中..."
+									}
+									ui.Button(lbl).Style(styleSecondaryButton, s.FontSize(uiSize-1), s.Padding(4, 10)).OnClick(func() {
+										state.DownloadCuratedFont(spec, activeRole)
+									})
+								}
+							})
 						})
 					}
 				})
@@ -344,11 +607,8 @@ func renderAppearanceTab(state *AppState) {
 					ui.Text("实时效果预览").Style(s.FontSize(float32(uiSize)), s.FontWeight(s.Medium), s.TextColor(colorTextMuted))
 					ui.Text(fmt.Sprintf("UI %dpx · 正文 %dpx", uiSize, noteSize)).Style(s.FontSize(11), s.TextColor(colorTextFaint))
 				})
-				sample := "今天整理了多级标签与字号配置，阅读体验舒服很多。\n\n- [x] 暖纸背景与柔和灰蓝点缀\n- [ ] 试试 `笔记正文字号` 实时调节"
-				mdOpts := markdown.Options{
-					Theme:              buildMarkdownTheme(noteSize),
-					PreserveLineBreaks: state.PreserveBreaks.Get(),
-				}
+				sample := "今天整理了多级标签与分角色字体配置，阅读体验舒服很多。\n\n---\n\n- [x] 暖纸背景与柔和灰蓝点缀\n- [ ] 试试 `CodeFont` 等宽代码与 `---` 分割线"
+				mdOpts := buildMarkdownOptions(state, noteSize, nil)
 				markdown.View(sample, &mdOpts)
 				ui.Row().Style(s.Gap(6)).Children(func() {
 					ui.Button("#个人/随笔").Style(stylePillButton, s.FontSize(float32(uiSize-1)))

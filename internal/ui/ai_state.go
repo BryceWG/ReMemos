@@ -277,7 +277,7 @@ func appendTagsToContent(content string, tags []string) string {
 // and stores the original text so the user can undo with one click.
 func (a *AppState) OptimizeActiveDraftFormat() {
 	if a.AIFormatBusy.Peek() {
-		a.Toast("正在优化排版，请稍候...")
+		a.Toast("正在执行 AI 处理，请稍候...")
 		return
 	}
 	cfg := a.Config.Peek().AI
@@ -299,6 +299,7 @@ func (a *AppState) OptimizeActiveDraftFormat() {
 		return
 	}
 
+	a.AIActionLabel.Set("排版")
 	a.AIFormatBusy.Set(true)
 	a.runAsync("AI 优化排版", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
@@ -313,18 +314,88 @@ func (a *AppState) OptimizeActiveDraftFormat() {
 			}
 			a.AIFormatUndoText.Set(orig)
 			a.AIFormatUndoTarget.Set(target)
+			a.AIActionLabel.Set("排版")
 			sig.Set(formatted)
 			a.Toast("已完成 Markdown 排版优化（可一键撤销）")
 		})
 	})
 }
 
-// UndoAIFormat restores the pre-formatting text of the active editor.
+// PolishActiveDraft calls the chat model with the selected PolishPreset prompt to polish
+// the active editor's content, storing the original text for one-click undo.
+func (a *AppState) PolishActiveDraft(preset config.PolishPreset) {
+	if a.AIFormatBusy.Peek() {
+		a.Toast("正在执行 AI 处理，请稍候...")
+		return
+	}
+	cfg := a.Config.Peek().AI
+	if !cfg.ChatConfigured() {
+		a.Toast("请先在「偏好设置 → AI 助手」配置对话模型")
+		a.OpenSettings(TabAI)
+		return
+	}
+
+	target := "draft"
+	sig := a.Draft
+	if a.EditingMemoID.Peek() != "" {
+		target = "edit"
+		sig = a.EditingDraft
+	}
+	orig := sig.Peek()
+	if strings.TrimSpace(orig) == "" {
+		a.Toast("请先输入笔记内容再进行 AI 润色")
+		return
+	}
+
+	presetName := strings.TrimSpace(preset.Name)
+	if presetName == "" {
+		presetName = "润色"
+	}
+	a.AIActionLabel.Set("润色")
+	a.AIFormatBusy.Set(true)
+	a.runAsync("AI 润色", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+		defer cancel()
+		c := ai.NewClient(cfg.Chat.BaseURL, cfg.Chat.APIKey)
+		polished, err := c.PolishText(ctx, cfg.Chat.Model, orig, preset.Prompt)
+		a.post(func() {
+			a.AIFormatBusy.Set(false)
+			if err != nil {
+				a.showError("AI 润色失败: " + err.Error())
+				return
+			}
+			a.AIFormatUndoText.Set(orig)
+			a.AIFormatUndoTarget.Set(target)
+			a.AIActionLabel.Set("润色")
+			sig.Set(polished)
+			a.Toast(fmt.Sprintf("已完成「%s」润色（可一键撤销）", presetName))
+		})
+	})
+}
+
+// SavePolishPresets persists customized AI polish prompt presets to config.json.
+func (a *AppState) SavePolishPresets(presets []config.PolishPreset) error {
+	cfg := a.Config.Peek()
+	cfg.AI.PolishPresets = presets
+	cfg.NormalizeDefaults()
+	if err := config.Save(cfg); err != nil {
+		return err
+	}
+	a.Config.Set(cfg)
+	a.Toast("润色预设已保存")
+	return nil
+}
+
+// UndoAIFormat restores the pre-formatting or pre-polishing text of the active editor.
 func (a *AppState) UndoAIFormat() {
 	orig := a.AIFormatUndoText.Peek()
 	target := a.AIFormatUndoTarget.Peek()
 	if orig == "" {
 		return
+	}
+	label := a.AIActionLabel.Peek()
+	if label == "" {
+		label = "排版"
 	}
 	if target == "edit" && a.EditingMemoID.Peek() != "" {
 		a.EditingDraft.Set(orig)
@@ -333,7 +404,7 @@ func (a *AppState) UndoAIFormat() {
 	}
 	a.AIFormatUndoText.Set("")
 	a.AIFormatUndoTarget.Set("")
-	a.Toast("已撤销排版优化")
+	a.Toast("已撤销 AI " + label)
 }
 
 // BuildMemoEmbeddingText constructs the text fed to the Embedding API for a memo.

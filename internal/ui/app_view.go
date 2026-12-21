@@ -69,13 +69,20 @@ func RenderMainView(state *AppState, onPickFile func()) {
 	})
 
 
-	ui.Box().Style(
-		s.Direction(s.Stacked),
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Background(colorCanvas),
-		s.TextColor(colorText),
-	).Children(func() {
+	ui.Dynamic(func() {
+		uiFont := state.UIFontFamily.Get()
+		_ = state.FontsVersion.Get()
+		rootAttrs := []s.Attr{
+			s.Direction(s.Stacked),
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(colorCanvas),
+			s.TextColor(colorText),
+		}
+		if uiFont != "" {
+			rootAttrs = append(rootAttrs, s.Font(uiFont))
+		}
+		ui.Box().Style(rootAttrs...).Children(func() {
 		// Layer 1: Main desktop layout (sidebar + hairline divider + main content)
 		ui.Row().Style(
 			s.Width(s.Fill),
@@ -138,6 +145,7 @@ func RenderMainView(state *AppState, onPickFile func()) {
 		ui.Show(func() bool { return state.LightboxOpen.Get() }, func() {
 			renderLightboxOverlay(state)
 		})
+		})
 	})
 }
 
@@ -195,12 +203,24 @@ func renderComposerFocusOverlay(state *AppState, onPickFile func()) {
 			// Spacious editor body (with optional side-by-side Markdown preview)
 			ui.Dynamic(func() {
 				edSize := float32(state.EditorFontSize.Get())
+				edFont := state.EditorFontFamily.Get()
+				_ = state.FontsVersion.Get()
 				noteSize := state.NoteFontSize.Get()
 				previewOn := state.ComposerPreview.Get()
-				preserve := state.PreserveBreaks.Get()
 
 				ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.Gap(16)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
+						edAttrs := []s.Attr{
+							s.Width(s.Fill),
+							s.Grow(1),
+							s.FontSize(edSize + 1),
+							s.Background(colorCard),
+							s.BorderWidth(0),
+							s.Padding(2, 0),
+						}
+						if edFont != "" {
+							edAttrs = append(edAttrs, s.Font(edFont))
+						}
 						ui.TextArea(state.Draft).
 							Placeholder("此刻的想法...").
 							Lines(12, 32).
@@ -208,14 +228,7 @@ func renderComposerFocusOverlay(state *AppState, onPickFile func()) {
 								state.Publish(state.Draft.Peek(), false)
 								state.ComposerFocus.Set(false)
 							}).
-							Style(
-								s.Width(s.Fill),
-								s.Grow(1),
-								s.FontSize(edSize+1),
-								s.Background(colorCard),
-								s.BorderWidth(0),
-								s.Padding(2, 0),
-							)
+							Style(edAttrs...)
 					})
 
 					if previewOn {
@@ -229,11 +242,7 @@ func renderComposerFocusOverlay(state *AppState, onPickFile func()) {
 										ui.Text("在左侧输入内容即可实时预览标题、列表、待办与加粗斜体...").Style(s.FontSize(13), s.TextColor(colorTextFaint))
 										return
 									}
-									mdOpts := markdown.Options{
-										Theme:              buildMarkdownTheme(noteSize),
-										PreserveLineBreaks: preserve,
-										LoadImage:          state.LoadMarkdownImage,
-									}
+									mdOpts := buildMarkdownOptions(state, noteSize, nil)
 									markdown.View(txt, &mdOpts)
 								})
 							})
@@ -653,7 +662,7 @@ func renderSidebar(state *AppState) {
 				menu.Item("立即同步云端数据").OnClick(func() { state.ManualRefresh() })
 				menu.Item("切换浅色 / 深色").OnClick(func() { state.ToggleTheme() })
 				menu.Separator()
-				menu.Item("外观与字号设置").OnClick(func() { state.OpenSettings(TabAppearance) })
+				menu.Item("外观与字体设置").OnClick(func() { state.OpenSettings(TabAppearance) })
 				menu.Item("AI 助手设置").OnClick(func() { state.OpenSettings(TabAI) })
 				menu.Item("快捷键与桌面设置").OnClick(func() { state.OpenSettings(TabShortcuts) })
 				menu.Item("账号与连接设置").OnClick(func() { state.OpenSettings(TabAccount) })
@@ -1903,17 +1912,23 @@ func renderComposer(state *AppState, onPickFile func()) {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
 			ui.Dynamic(func() {
 				edSize := float32(state.EditorFontSize.Get())
+				edFont := state.EditorFontFamily.Get()
+				_ = state.FontsVersion.Get()
+				edAttrs := []s.Attr{
+					s.Grow(1),
+					s.FontSize(edSize),
+					s.Background(colorCard),
+					s.BorderWidth(0),
+					s.Padding(2, 0),
+				}
+				if edFont != "" {
+					edAttrs = append(edAttrs, s.Font(edFont))
+				}
 				ui.TextArea(state.Draft).
 					Placeholder("此刻的想法...").
 					Lines(2, 12).
 					OnSubmit(func() { state.Publish(state.Draft.Peek(), false) }).
-					Style(
-						s.Grow(1),
-						s.FontSize(edSize),
-						s.Background(colorCard),
-						s.BorderWidth(0),
-						s.Padding(2, 0),
-					)
+					Style(edAttrs...)
 			})
 
 			ui.Dynamic(func() {
@@ -1942,7 +1957,6 @@ func renderComposer(state *AppState, onPickFile func()) {
 			ui.Dynamic(func() {
 				txt := strings.TrimSpace(state.Draft.Get())
 				noteSize := state.NoteFontSize.Get()
-				preserve := state.PreserveBreaks.Get()
 
 				ui.Column().Style(
 					s.Width(s.Fill),
@@ -1958,11 +1972,7 @@ func renderComposer(state *AppState, onPickFile func()) {
 						ui.Text("输入标题、列表、待办、**加粗** 或 *斜体* 即可在此实时预览。").Style(s.FontSize(12), s.TextColor(colorTextFaint))
 						return
 					}
-					mdOpts := markdown.Options{
-						Theme:              buildMarkdownTheme(noteSize),
-						PreserveLineBreaks: preserve,
-						LoadImage:          state.LoadMarkdownImage,
-					}
+					mdOpts := buildMarkdownOptions(state, noteSize, nil)
 					markdown.View(txt, &mdOpts)
 				})
 			})
@@ -2010,6 +2020,10 @@ func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave 
 		publishing := state.Publishing.Get()
 		uploading := state.Uploading.Get()
 		formatBusy := state.AIFormatBusy.Get()
+		actionLbl := state.AIActionLabel.Get()
+		if actionLbl == "" {
+			actionLbl = "排版"
+		}
 		hasUndo := state.AIFormatUndoText.Get() != "" && state.AIFormatUndoTarget.Get() == "draft"
 
 		visMenu := func(menu *ui.Menu) {
@@ -2071,15 +2085,32 @@ func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave 
 				})
 				fmtTip := "AI 优化 Markdown 排版（不改写原意）"
 				if formatBusy {
-					fmtTip = "正在优化排版..."
+					fmtTip = "正在处理..."
 				}
 				toolBtn(iconWand, "AI 优化排版", fmtTip, func() {
 					state.OptimizeActiveDraftFormat()
 				})
+				polishBtn := ui.ButtonBase().Style(
+					s.Gap(2),
+					s.Height(28),
+					s.Padding(0, 6),
+					s.Radius(7),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(s.Hex("#00000000")),
+					s.TextColor(colorTextMuted),
+					s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+				).Label("AI 润色").Tooltip("AI 润色（选择预设风格快捷触发）").Children(func() {
+					ui.Icon(iconFeather).Style(s.Width(14), s.Height(14))
+					ui.Icon(iconChevronDown).Style(s.Width(10), s.Height(10), s.TextColor(colorTextFaint))
+				})
+				polishBtn.PopoverMenuButton(buildPolishMenu(state), ui.PopoverMenuButtonOptions{
+					Placement: ui.Placement{Align: s.Start},
+				})
 				if formatBusy {
-					ui.Text("排版中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTagText))
+					ui.Text(actionLbl + "中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTagText))
 				} else if hasUndo {
-					ui.Button("撤销排版").Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 7)).OnClick(func() {
+					ui.Button("撤销" + actionLbl).Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 7)).OnClick(func() {
 						state.UndoAIFormat()
 					})
 				}
@@ -2286,56 +2317,70 @@ func appendSnippetInline(sig *ui.Signal[string], snippet string) {
 
 // RenderQuickCapture renders the floating global-hotkey Quick Capture panel.
 func RenderQuickCapture(state *AppState, onClose func()) {
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Padding(16, 18),
-		s.Gap(12),
-		s.Background(colorCard),
-		s.TextColor(colorText),
-		s.BorderWidth(1),
-		s.BorderColor(colorBorder),
-	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
-				ui.Icon(iconZap).Style(s.Width(15), s.Height(15), s.TextColor(colorAccent))
-				ui.Text("快速记录").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(colorText))
-				ui.Text(ui.ShortcutText(ui.Cmd, ui.KeyEnter)+" 保存").Style(s.FontSize(11), s.TextColor(colorTextFaint))
-			})
-			ui.ButtonBase().Style(styleIconButton).Label("关闭").OnClick(onClose).Children(func() {
-				ui.Icon(iconClose).Style(s.Width(14), s.Height(14))
-			})
-		})
-
-		ui.Dynamic(func() {
-			edSize := float32(state.EditorFontSize.Get())
-			ui.TextArea(state.QuickDraft).
-				Placeholder("记下此刻的灵感，支持 #多级/标签 与 Markdown...").
-				Lines(4, 8).
-				OnSubmit(func() {
-					state.Publish(state.QuickDraft.Peek(), true)
-					if onClose != nil {
-						onClose()
-					}
-				}).
-				Style(s.Width(s.Fill), s.Grow(1), s.FontSize(edSize))
-		})
-
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-			ui.Dynamic(func() {
-				vis := state.DraftVisibility.Get()
-				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.TextColor(colorTextMuted)).Children(func() {
-					ui.Icon(visibilityIcon(vis)).Style(s.Width(12), s.Height(12))
-					ui.Text(visibilityLabel(vis)).Style(s.FontSize(12))
+	ui.Dynamic(func() {
+		uiFont := state.UIFontFamily.Get()
+		_ = state.FontsVersion.Get()
+		rootAttrs := []s.Attr{
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Padding(16, 18),
+			s.Gap(12),
+			s.Background(colorCard),
+			s.TextColor(colorText),
+			s.BorderWidth(1),
+			s.BorderColor(colorBorder),
+		}
+		if uiFont != "" {
+			rootAttrs = append(rootAttrs, s.Font(uiFont))
+		}
+		ui.Column().Style(rootAttrs...).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
+					ui.Icon(iconZap).Style(s.Width(15), s.Height(15), s.TextColor(colorAccent))
+					ui.Text("快速记录").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(colorText))
+					ui.Text(ui.ShortcutText(ui.Cmd, ui.KeyEnter)+" 保存").Style(s.FontSize(11), s.TextColor(colorTextFaint))
+				})
+				ui.ButtonBase().Style(styleIconButton).Label("关闭").OnClick(onClose).Children(func() {
+					ui.Icon(iconClose).Style(s.Width(14), s.Height(14))
 				})
 			})
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Button("取消").Style(styleGhostButton).OnClick(onClose)
-				ui.Button("保存").Style(styleAccentButton).OnClick(func() {
-					state.Publish(state.QuickDraft.Peek(), true)
-					if onClose != nil {
-						onClose()
-					}
+
+			ui.Dynamic(func() {
+				edSize := float32(state.EditorFontSize.Get())
+				edFont := state.EditorFontFamily.Get()
+				_ = state.FontsVersion.Get()
+				edAttrs := []s.Attr{s.Width(s.Fill), s.Grow(1), s.FontSize(edSize)}
+				if edFont != "" {
+					edAttrs = append(edAttrs, s.Font(edFont))
+				}
+				ui.TextArea(state.QuickDraft).
+					Placeholder("记下此刻的灵感，支持 #多级/标签 与 Markdown...").
+					Lines(4, 8).
+					OnSubmit(func() {
+						state.Publish(state.QuickDraft.Peek(), true)
+						if onClose != nil {
+							onClose()
+						}
+					}).
+					Style(edAttrs...)
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+				ui.Dynamic(func() {
+					vis := state.DraftVisibility.Get()
+					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.TextColor(colorTextMuted)).Children(func() {
+						ui.Icon(visibilityIcon(vis)).Style(s.Width(12), s.Height(12))
+						ui.Text(visibilityLabel(vis)).Style(s.FontSize(12))
+					})
+				})
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					ui.Button("取消").Style(styleGhostButton).OnClick(onClose)
+					ui.Button("保存").Style(styleAccentButton).OnClick(func() {
+						state.Publish(state.QuickDraft.Peek(), true)
+						if onClose != nil {
+							onClose()
+						}
+					})
 				})
 			})
 		})
