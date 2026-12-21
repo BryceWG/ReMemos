@@ -1,6 +1,6 @@
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "releaseDate": "2026-12-21",
-  "notes": "ReMemos v0.2.0：\n- 新增 AI 助手（OpenAI 兼容对话与 Embedding 配置、智能标签建议与确认插入、Markdown 排版优化、可选图片嵌入与 AI 语义搜索、同步/新建/编辑后自动增量嵌入）\n- 新增多主题笔记分享图片导出（6 套主题、2× 高清 PNG、支持保存到本地与复制到剪贴板）\n- 新增可配置长笔记自动折叠（底部渐隐居中展开/收起）与居中悬浮阅读视图\n- 修复全量同步 400 条分页上限、多列视图内嵌图片撑破列宽以及 Embedding 复用开关重启重置问题",
+  "notes": "ReMemos v0.3.0：\n- 新增分角色字体配置（界面 UI / 编辑器 / 笔记正文 / 代码等宽）、精选开源字体库一键下载（霞鹜文楷、思源黑体/宋体、Inter、Open Sans、JetBrains Mono、Fira Code、Source Code Pro）及本地字体导入\n- 新增 AI 润色功能（支持多套 Prompt 预设自定义、编辑器/聚焦模式/行内编辑快捷下拉触发与一键撤销）\n- 修复 Markdown 中 --- 水平分割线无法渲染的问题",
   "downloadUrl": ""
 }

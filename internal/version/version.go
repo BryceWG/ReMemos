@@ -4,8 +4,8 @@ import "strings"
 
 // Version is the semantic version of this ReMemos build.
 // Release builds inject it automatically via:
-//   -ldflags "-X rememos/internal/version.Version=0.2.0"
-var Version = "0.2.0"
+//   -ldflags "-X rememos/internal/version.Version=0.3.0"
+var Version = "0.3.0"
 
 // Repo is the GitHub repository slug ("owner/repo") injected automatically by GitHub Actions
 // via -ldflags "-X rememos/internal/version.Repo=${{ github.repository }}".
