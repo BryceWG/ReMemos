@@ -635,6 +635,7 @@ func renderSidebar(state *AppState) {
 				menu.Item("外观与字号设置").OnClick(func() { state.OpenSettings(TabAppearance) })
 				menu.Item("快捷键与桌面设置").OnClick(func() { state.OpenSettings(TabShortcuts) })
 				menu.Item("账号与连接设置").OnClick(func() { state.OpenSettings(TabAccount) })
+				menu.Item("检查更新...").OnClick(func() { state.CheckForUpdates(true) })
 				if srv := state.Config.Peek().ServerURL; srv != "" {
 					menu.Separator()
 					menu.Item("打开网页端 Memos").OnClick(func() {
@@ -1479,19 +1480,60 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(maxW), s.Gap(12)).Children(func() {
 					// Offline notice bar
 					ui.Show(func() bool { return state.OfflineMode.Get() }, func() {
-						ui.Row().Style(
-							s.Width(s.Fill),
-							s.Padding(8, 14),
-							s.Radius(10),
-							s.Background(colorSubtleBg),
-							s.BorderWidth(1),
-							s.BorderColor(colorBorder),
-							s.Align(s.Center),
-							s.Justify(s.SpaceBetween),
-						).Children(func() {
-							ui.Text("离线模式 · 当前正在浏览本地缓存数据").Style(s.FontSize(12), s.TextColor(colorTextMuted))
-							ui.Button("重新连接").Style(styleGhostButton, s.FontSize(12)).OnClick(func() {
-								state.ManualRefresh()
+						ui.Dynamic(func() {
+							uiSize := float32(state.UIFontSize.Get())
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(8, 14),
+								s.Radius(10),
+								s.Background(colorSubtleBg),
+								s.BorderWidth(1),
+								s.BorderColor(colorBorder),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+							).Children(func() {
+								ui.Text("离线模式 · 当前正在浏览本地缓存数据").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+								ui.Button("重新连接").Style(styleGhostButton, s.FontSize(uiSize-1)).OnClick(func() {
+									state.ManualRefresh()
+								})
+							})
+						})
+					})
+
+					// New version available banner
+					ui.Show(func() bool { return state.UpdateAvailable.Get() != nil }, func() {
+						ui.Dynamic(func() {
+							res := state.UpdateAvailable.Get()
+							if res == nil {
+								return
+							}
+							uiSize := float32(state.UIFontSize.Get())
+							ver := strings.TrimPrefix(res.Latest.Version, "v")
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(10, 14),
+								s.Radius(10),
+								s.Background(colorTagBg),
+								s.BorderWidth(1),
+								s.BorderColor(colorBorder),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+								s.Gap(10),
+							).Children(func() {
+								ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+									ui.Text(fmt.Sprintf("发现新版本 ReMemos v%s（当前 v%s）", ver, res.CurrentVersion)).Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorTagText))
+									if notes := strings.TrimSpace(res.Latest.Notes); notes != "" {
+										ui.Text(notes).Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted), s.MaxLines(1))
+									}
+								})
+								ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.Button("前往下载").Style(styleAccentButton, s.FontSize(uiSize-1), s.Padding(4, 10)).OnClick(func() {
+										state.OpenUpdateDownload()
+									})
+									ui.Button("稍后").Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(4, 8)).OnClick(func() {
+										state.DismissUpdateBanner()
+									})
+								})
 							})
 						})
 					})

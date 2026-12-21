@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -9,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"rememos/internal/config"
 	"rememos/internal/memos"
+	"rememos/internal/version"
 )
 
 // RenderSettingsView renders a comprehensive, 4-tab Settings page matching Memos Web ergonomics:
@@ -20,6 +22,7 @@ func RenderSettingsView(state *AppState) {
 	tokSig := ui.NewSignal(cfg.AccessToken)
 	hideTokSig := ui.NewSignal(true)
 	keySig := ui.NewSignal(cfg.GlobalShortcut)
+	updateURLSig := ui.NewSignal(cfg.UpdateCheckURL)
 	testMsgSig := ui.NewSignal("")
 	testOKSig := ui.NewSignal(false)
 	formErrSig := ui.NewSignal("")
@@ -108,7 +111,7 @@ func RenderSettingsView(state *AppState) {
 					case TabEditor:
 						renderEditorPrefsTab(state)
 					case TabShortcuts:
-						renderShortcutsTab(state, keySig)
+						renderShortcutsTab(state, keySig, updateURLSig)
 					default:
 						renderAccountTab(state, urlSig, tokSig, hideTokSig, testMsgSig, testOKSig, formErrSig)
 					}
@@ -464,7 +467,7 @@ func renderEditorPrefsTab(state *AppState) {
 	})
 }
 
-func renderShortcutsTab(state *AppState, keySig *ui.Signal[string]) {
+func renderShortcutsTab(state *AppState, keySig, updateURLSig *ui.Signal[string]) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
 			ui.Dynamic(func() {
@@ -546,6 +549,82 @@ func renderShortcutsTab(state *AppState, keySig *ui.Signal[string]) {
 							)
 						})
 					}
+				})
+			})
+		})
+
+		// App version & update checker card
+		ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				checking := state.CheckingUpdate.Get()
+				statusMsg := state.UpdateStatusMsg.Get()
+				avail := state.UpdateAvailable.Get()
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("版本与更新").Style(s.FontSize(uiSize+2), s.FontWeight(s.Semibold), s.TextColor(colorText))
+						ui.Text(fmt.Sprintf("当前版本 v%s · 通过仓库 version.json 检测更新", version.Version)).Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+					})
+					btnLabel := "立即检查更新"
+					if checking {
+						btnLabel = "正在检查..."
+					}
+					ui.Button(btnLabel).Style(styleAccentButton, s.FontSize(uiSize-1)).OnClick(func() {
+						if !checking {
+							state.CheckForUpdates(true)
+						}
+					})
+				})
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("启动时自动检查更新").Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorText))
+						ui.Text("开启后将在应用启动时静默检测新版本并在时间线顶部提示。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+					})
+					renderThemeSwitch(state.AutoCheckUpdate, "启动时自动检查更新", func(on bool) {
+						state.UpdateAutoCheck(on, updateURLSig.Peek())
+					})
+				})
+
+				if avail != nil {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Padding(10, 12),
+						s.Radius(8),
+						s.Gap(6),
+						s.Background(colorSubtleBg),
+						s.BorderWidth(1),
+						s.BorderColor(colorBorder),
+					).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+							ui.Text(fmt.Sprintf("发现新版本 v%s", avail.Latest.Version)).Style(s.FontSize(uiSize), s.FontWeight(s.Semibold), s.TextColor(colorText))
+							ui.Button("前往下载").Style(styleAccentButton, s.FontSize(uiSize-1), s.Padding(4, 10)).OnClick(func() {
+								state.OpenUpdateDownload()
+							})
+						})
+						if strings.TrimSpace(avail.Latest.Notes) != "" {
+							ui.Text(avail.Latest.Notes).Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+						}
+					})
+				} else if statusMsg != "" {
+					ui.Text(statusMsg).Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+				}
+			})
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Dynamic(func() {
+					uiSize := float32(state.UIFontSize.Get())
+					ui.Text("自定义 version.json 地址（可选，留空使用内置仓库）").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.TextInput(updateURLSig).
+						Placeholder(version.DefaultUpdateURL()).
+						Style(s.Grow(1))
+					ui.Button("保存").Style(styleSecondaryButton, s.FontSize(12)).OnClick(func() {
+						state.UpdateAutoCheck(state.AutoCheckUpdate.Peek(), updateURLSig.Peek())
+						state.Toast("更新源地址已保存")
+					})
 				})
 			})
 		})

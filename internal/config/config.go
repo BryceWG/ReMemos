@@ -36,6 +36,8 @@ type Config struct {
 	SortBy             string    `json:"sortBy,omitempty"`
 	SortDesc           *bool     `json:"sortDesc,omitempty"`
 	ComposerPreview    bool      `json:"composerPreview,omitempty"`
+	AutoCheckUpdate    *bool     `json:"autoCheckUpdate,omitempty"`
+	UpdateCheckURL     string    `json:"updateCheckUrl,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -56,6 +58,7 @@ func Default() Config {
 		SortBy:             "create_time",
 		SortDesc:           boolPtr(true),
 		ComposerPreview:    false,
+		AutoCheckUpdate:    boolPtr(true),
 	}
 }
 
@@ -73,6 +76,14 @@ func (c Config) ShouldSortDesc() bool {
 		return true
 	}
 	return *c.SortDesc
+}
+
+// ShouldAutoCheckUpdate returns whether startup auto-update check is enabled (default true).
+func (c Config) ShouldAutoCheckUpdate() bool {
+	if c.AutoCheckUpdate == nil {
+		return true
+	}
+	return *c.AutoCheckUpdate
 }
 
 func clampInt(v, minV, maxV, def int) int {
@@ -115,6 +126,10 @@ func (c *Config) NormalizeDefaults() {
 	if c.SortDesc == nil {
 		c.SortDesc = boolPtr(true)
 	}
+	if c.AutoCheckUpdate == nil {
+		c.AutoCheckUpdate = boolPtr(true)
+	}
+	c.UpdateCheckURL = strings.TrimSpace(c.UpdateCheckURL)
 }
 
 // NormalizeServerURL validates and normalizes a Memos server base URL.

@@ -1,0 +1,6 @@
+{
+  "version": "0.1.0",
+  "releaseDate": "2026-12-21",
+  "notes": "ReMemos 初始桌面版：支持离线缓存、全屏月历视图、居中悬浮搜索、聚焦写作与实时 Markdown 预览、多列排版与持久化配置。",
+  "downloadUrl": ""
+}

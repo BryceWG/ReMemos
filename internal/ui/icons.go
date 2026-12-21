@@ -1,11 +1,8 @@
 package ui
 
 import (
-	"bytes"
-	"image/color"
-	"image/png"
-
 	"github.com/egoist/mygo/ui"
+	"rememos/internal/assets"
 )
 
 func mustIcon(inner string) *ui.SVG {
@@ -58,10 +55,12 @@ var (
 	iconMinimize     = mustIcon(`<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>`)
 )
 
-// TrayIconPNG rasterizes the brand SVG into a crisp 32x32 Retina template PNG for the menu bar tray.
+// AppIconPNG returns the embedded 256x256 transparent PNG app icon for Dock & Window display.
+func AppIconPNG() []byte {
+	return assets.AppIconPNG
+}
+
+// TrayIconPNG returns the embedded 44x44 monochrome template PNG icon for the menu bar / system tray.
 func TrayIconPNG() []byte {
-	img := iconBrand.Image(32, 32, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	return buf.Bytes()
+	return assets.TrayIconPNG
 }

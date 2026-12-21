@@ -1,0 +1,198 @@
+name: Release ReMemos
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "version.json"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force rebuild even if tag already exists"
+        required: false
+        default: "false"
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+      notes: ${{ steps.read.outputs.notes }}
+      should_release: ${{ steps.check.outputs.should_release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version.json
+        id: read
+        run: |
+          VERSION=$(jq -r '.version // empty' version.json | sed 's/^v//')
+          if [ -z "$VERSION" ]; then
+            echo "::error::version.json is missing a valid 'version' field"
+            exit 1
+          fi
+          NOTES=$(jq -r '.notes // ""' version.json)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<EOF"
+            echo "$NOTES"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check if tag already exists
+        id: check
+        run: |
+          TAG="${{ steps.read.outputs.tag }}"
+          FORCE="${{ inputs.force || 'false' }}"
+          if git rev-parse "$TAG" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
+            echo "Tag $TAG already exists; skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New version detected ($TAG); proceeding with release build."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-macos:
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: macos-14
+    strategy:
+      matrix:
+        arch: [arm64, amd64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build macOS binary (${{ matrix.arch }})
+        env:
+          GOOS: darwin
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          mkdir -p dist
+          go build -mod=vendor -trimpath \
+            -ldflags "-s -w -X rememos/internal/version.Version=${VERSION} -X rememos/internal/version.Repo=${{ github.repository }}" \
+            -o dist/ReMemos .
+
+      - name: Package ReMemos.app bundle (${{ matrix.arch }})
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          APP="dist/ReMemos.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp dist/ReMemos "$APP/Contents/MacOS/ReMemos"
+          chmod +x "$APP/Contents/MacOS/ReMemos"
+          if [ -f assets/appicon.icns ]; then
+            cp assets/appicon.icns "$APP/Contents/Resources/appicon.icns"
+          fi
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+            <key>CFBundleExecutable</key><string>ReMemos</string>
+            <key>CFBundleIconFile</key><string>appicon.icns</string>
+            <key>CFBundleIdentifier</key><string>io.rememos.desktop</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>ReMemos</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+            <key>LSMinimumSystemVersion</key><string>13.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          # Ad-hoc sign so Apple Silicon launches cleanly without malformed signature errors
+          codesign --force --deep --sign - "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/ReMemos-${VERSION}-macos-${ARCH}.zip"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rememos-macos-${{ matrix.arch }}
+          path: dist/ReMemos-*.zip
+
+  build-windows:
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build Windows amd64 binary
+        shell: pwsh
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          go build -mod=vendor -trimpath `
+            -ldflags "-s -w -H=windowsgui -X rememos/internal/version.Version=$env:VERSION -X rememos/internal/version.Repo=${{ github.repository }}" `
+            -o dist/ReMemos.exe .
+          Compress-Archive -Path dist/ReMemos.exe -DestinationPath "dist/ReMemos-$env:VERSION-windows-amd64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rememos-windows-amd64
+          path: dist/ReMemos-*.zip
+
+  publish-release:
+    needs: [check-version, build-macos, build-windows]
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: sha256sum *.zip > checksums.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          NOTES=$(jq -r '.notes // "Release '"$TAG"'"' version.json)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "ReMemos ${TAG}" \
+              --notes "${NOTES}"
+          fi

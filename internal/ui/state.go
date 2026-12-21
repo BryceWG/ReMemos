@@ -16,6 +16,8 @@ import (
 	"rememos/internal/cache"
 	"rememos/internal/config"
 	"rememos/internal/memos"
+	"rememos/internal/updater"
+	"rememos/internal/version"
 )
 
 // PageMode identifies which primary page is displayed in the main content pane.
@@ -153,6 +155,12 @@ type AppState struct {
 	// Quick capture panel state
 	QuickDraft *ui.Signal[string]
 
+	// In-app update check state (reads repository version.json)
+	CheckingUpdate  *ui.Signal[bool]
+	UpdateAvailable *ui.Signal[*updater.CheckResult]
+	UpdateStatusMsg *ui.Signal[string]
+	AutoCheckUpdate *ui.Signal[bool]
+
 	// Callback invoked when the user changes the global shortcut in Settings.
 	OnShortcutChange func(oldKey, newKey string) error
 }
@@ -228,6 +236,10 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		EditingMemoID:      ui.NewSignal(""),
 		EditingDraft:       ui.NewSignal(""),
 		QuickDraft:         ui.NewSignal(""),
+		CheckingUpdate:     ui.NewSignal(false),
+		UpdateAvailable:    ui.NewSignal[*updater.CheckResult](nil),
+		UpdateStatusMsg:    ui.NewSignal(""),
+		AutoCheckUpdate:    ui.NewSignal(cfg.ShouldAutoCheckUpdate()),
 	}
 }
 
@@ -716,6 +728,104 @@ func (a *AppState) ToggleComposerPreview() {
 	a.ComposerPreview.Set(next)
 	a.Config.Set(cfg)
 	_ = config.Save(cfg)
+}
+
+// InsertEditorSnippet appends a Markdown snippet into the active editor (inline or new line).
+func (a *AppState) InsertEditorSnippet(snippet string, inline bool) {
+	sig := a.ActiveEditorDraft()
+	if inline {
+		appendSnippetInline(sig, snippet)
+	} else {
+		appendSnippet(sig, snippet)
+	}
+}
+
+// EffectiveUpdateURL returns the configured version.json URL, or the CI-injected default.
+func (a *AppState) EffectiveUpdateURL() string {
+	if custom := strings.TrimSpace(a.Config.Peek().UpdateCheckURL); custom != "" {
+		return custom
+	}
+	return version.DefaultUpdateURL()
+}
+
+// UpdateAutoCheck updates and persists automatic update checking and optional custom version.json URL.
+func (a *AppState) UpdateAutoCheck(enabled bool, customURL string) {
+	cfg := a.Config.Peek()
+	en := enabled
+	cfg.AutoCheckUpdate = &en
+	cfg.UpdateCheckURL = strings.TrimSpace(customURL)
+	cfg.NormalizeDefaults()
+	a.AutoCheckUpdate.Set(cfg.ShouldAutoCheckUpdate())
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+}
+
+// CheckForUpdates fetches the repository's version.json and notifies when a newer version exists.
+func (a *AppState) CheckForUpdates(manual bool) {
+	if a.CheckingUpdate.Peek() {
+		if manual {
+			a.Toast("正在检查更新，请稍候...")
+		}
+		return
+	}
+	checkURL := a.EffectiveUpdateURL()
+	if checkURL == "" {
+		if manual {
+			a.UpdateStatusMsg.Set("未配置仓库 version.json 地址，请先在设置中填写或使用 GitHub Actions 发布的正式版本。")
+			a.Toast("请先配置更新清单地址 (version.json)")
+		}
+		return
+	}
+	a.CheckingUpdate.Set(true)
+	if manual {
+		a.UpdateStatusMsg.Set("正在检查更新...")
+	}
+	a.runAsync("检查更新", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		res, err := updater.Check(ctx, checkURL, version.Version)
+		a.post(func() {
+			a.CheckingUpdate.Set(false)
+			if err != nil {
+				if manual {
+					a.UpdateStatusMsg.Set("检查更新失败: " + err.Error())
+					a.Toast("检查更新失败: " + err.Error())
+				}
+				return
+			}
+			if res.HasUpdate {
+				a.UpdateAvailable.Set(res)
+				a.UpdateStatusMsg.Set(fmt.Sprintf("发现新版本 v%s（当前 v%s）", strings.TrimPrefix(res.Latest.Version, "v"), res.CurrentVersion))
+				a.Toast(fmt.Sprintf("发现新版本 ReMemos v%s", strings.TrimPrefix(res.Latest.Version, "v")))
+				return
+			}
+			a.UpdateAvailable.Set(nil)
+			msg := fmt.Sprintf("当前已是最新版本 (v%s)", res.CurrentVersion)
+			a.UpdateStatusMsg.Set(msg)
+			if manual {
+				a.Toast(msg)
+			}
+		})
+	})
+}
+
+// DismissUpdateBanner hides the timeline update banner for the current session.
+func (a *AppState) DismissUpdateBanner() {
+	a.UpdateAvailable.Set(nil)
+}
+
+// OpenUpdateDownload opens the release download URL in the system browser.
+func (a *AppState) OpenUpdateDownload() {
+	url := ""
+	if res := a.UpdateAvailable.Peek(); res != nil {
+		url = strings.TrimSpace(res.Latest.DownloadURL)
+	}
+	if url == "" {
+		url = version.ReleasesURL()
+	}
+	if url != "" {
+		_ = mygo.Shell.OpenExternal(url)
+	}
 }
 
 // UpdateShortcut updates the global shortcut live and persists it.
