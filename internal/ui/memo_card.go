@@ -2,7 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -35,6 +37,17 @@ func visibilityIcon(v memos.Visibility) *ui.SVG {
 
 func buildMemoMenu(state *AppState, m memos.Memo) func(menu *ui.Menu) {
 	return func(menu *ui.Menu) {
+		menu.Item("展开阅读视图").OnClick(func() {
+			state.OpenReadingView(m)
+		})
+		menu.Item("分享为图片").OnClick(func() {
+			state.OpenShareModal(m)
+		})
+		menu.Item("AI 推荐标签").OnClick(func() {
+			mm := m
+			state.RequestAITagSuggestions(&mm)
+		})
+		menu.Separator()
 		pinLabel := "置顶笔记"
 		if m.Pinned {
 			pinLabel = "取消置顶"
@@ -87,8 +100,48 @@ func buildMarkdownTheme(noteSize int) *markdown.Theme {
 	}
 }
 
+// estimateMemoBodyHeight estimates the rendered height of a memo's Markdown body
+// so long memos auto-collapse cleanly when exceeding the configured CollapseHeight threshold.
+func estimateMemoBodyHeight(content string, noteSize, cols int) int {
+	if strings.TrimSpace(content) == "" {
+		return 0
+	}
+	charsPerLine := 44
+	if cols == 2 {
+		charsPerLine = 26
+	} else if cols >= 3 {
+		charsPerLine = 18
+	}
+	lineH := float64(noteSize) * 1.68
+	total := 0.0
+	for _, rawLine := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			total += lineH * 0.55
+			continue
+		}
+		// Inline markdown images take substantial vertical space
+		if strings.Contains(trimmed, "![") && strings.Contains(trimmed, "](") {
+			total += 220
+			continue
+		}
+		n := utf8.RuneCountInString(trimmed)
+		wrapped := (n + charsPerLine - 1) / charsPerLine
+		if wrapped < 1 {
+			wrapped = 1
+		}
+		mult := 1.0
+		if strings.HasPrefix(trimmed, "#") {
+			mult = 1.35
+		}
+		total += float64(wrapped) * lineH * mult
+	}
+	return int(total)
+}
+
 // renderMemoCard draws one authentic Memos 26.10+ card with formatted date header,
-// live-sized Markdown body, smart asymmetric image grid (opening in-app Lightbox), and soft blue #tag pills.
+// live-sized Markdown body (with configurable auto-collapse & floating reading view),
+// constrained inline images, smart asymmetric image grid, and soft blue #tag pills.
 func renderMemoCard(state *AppState, m memos.Memo) {
 	tags := memos.ExtractTags(m)
 	dateLabel := memos.FormatMemoDate(m.Timestamp(), time.Now())
@@ -118,20 +171,22 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 
 	card := ui.Column().Style(
 		styleCard,
+		s.MinWidth(0),
+		s.Overflow(s.Clip),
 		s.Hover(s.BorderColor(colorBorderHover)),
 	)
 	card.ContextMenu(menuBuilder)
 	card.OnPointer(enterEditOnDoubleClick)
 	card.Children(func() {
-		// Header: date label + pin/visibility indicators + ⋯ menu
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+		// Header: date label + pin/visibility indicators + expand reading button + ⋯ menu
+		ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			ui.Dynamic(func() {
 				uiSize := float32(state.UIFontSize.Get())
 				metaSize := uiSize - 1
 				if metaSize < 11 {
 					metaSize = 11
 				}
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 					tEl := ui.Text(dateLabel).Style(s.FontSize(metaSize), s.TextColor(colorTextMuted))
 					if fullTS != "" {
 						tEl.Tooltip(fullTS)
@@ -165,11 +220,23 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 				})
 			})
 
-			moreBtn := ui.ButtonBase().Style(styleIconButton).Label("更多操作").Tooltip("更多操作（双击卡片可快速编辑）").Children(func() {
-				ui.Icon(iconMore).Style(s.Width(15), s.Height(15))
-			})
-			moreBtn.PopoverMenuButton(menuBuilder, ui.PopoverMenuButtonOptions{
-				Placement: ui.Placement{Align: s.End},
+			ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+				ui.ButtonBase().Style(styleIconButton, s.Padding(4)).Label("分享为图片").Tooltip("将笔记导出为分享图片").OnClick(func() {
+					state.OpenShareModal(m)
+				}).Children(func() {
+					ui.Icon(iconShare).Style(s.Width(13), s.Height(13))
+				})
+				ui.ButtonBase().Style(styleIconButton, s.Padding(4)).Label("展开阅读视图").Tooltip("在悬浮阅读视图中打开").OnClick(func() {
+					state.OpenReadingView(m)
+				}).Children(func() {
+					ui.Icon(iconMaximize).Style(s.Width(13), s.Height(13))
+				})
+				moreBtn := ui.ButtonBase().Style(styleIconButton).Label("更多操作").Tooltip("更多操作（双击卡片可快速编辑）").Children(func() {
+					ui.Icon(iconMore).Style(s.Width(15), s.Height(15))
+				})
+				moreBtn.PopoverMenuButton(menuBuilder, ui.PopoverMenuButtonOptions{
+					Placement: ui.Placement{Align: s.End},
+				})
 			})
 		})
 
@@ -178,18 +245,45 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 		ui.Show(isEditing, func() {
 			ui.Dynamic(func() {
 				edSize := float32(state.EditorFontSize.Get())
-				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				formatBusy := state.AIFormatBusy.Get()
+				hasUndo := state.AIFormatUndoText.Get() != "" && state.AIFormatUndoTarget.Get() == "edit"
+				ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 					ui.TextArea(state.EditingDraft).
 						Lines(3, 14).
 						OnSubmit(func() { state.SaveEdit(m) }).
 						Style(s.Width(s.Fill), s.FontSize(edSize))
-					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-						ui.Text(ui.ShortcutText(ui.Cmd, ui.KeyEnter)+" 保存 · Esc 取消").Style(s.FontSize(11), s.TextColor(colorTextFaint))
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+							ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(3, 8), s.Align(s.Center)).
+								Tooltip("AI 参考已有标签生成标签建议").
+								OnClick(func() { state.RequestAITagSuggestions(nil) }).
+								Children(func() {
+									ui.Icon(iconSparkles).Style(s.Width(12), s.Height(12))
+									ui.Text("AI 标签").Style(s.FontSize(uiSize - 1))
+								})
+							fmtLbl := "AI 排版"
+							if formatBusy {
+								fmtLbl = "排版中..."
+							}
+							ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(3, 8), s.Align(s.Center)).
+								Tooltip("仅优化 Markdown 排版结构，不改写原意").
+								OnClick(func() { state.OptimizeActiveDraftFormat() }).
+								Children(func() {
+									ui.Icon(iconWand).Style(s.Width(12), s.Height(12))
+									ui.Text(fmtLbl).Style(s.FontSize(uiSize - 1))
+								})
+							if hasUndo {
+								ui.Button("撤销排版").Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 7)).OnClick(func() {
+									state.UndoAIFormat()
+								})
+							}
+						})
 						ui.Row().Style(s.Gap(8)).Children(func() {
-							ui.Button("取消").Style(styleGhostButton, s.FontSize(float32(state.UIFontSize.Get()))).OnClick(func() {
+							ui.Button("取消").Style(styleGhostButton, s.FontSize(uiSize)).OnClick(func() {
 								state.EditingMemoID.Set("")
 							})
-							ui.Button("保存修改").Style(styleAccentButton, s.FontSize(float32(state.UIFontSize.Get()))).OnClick(func() {
+							ui.Button("保存修改").Style(styleAccentButton, s.FontSize(uiSize)).OnClick(func() {
 								state.SaveEdit(m)
 							})
 						})
@@ -199,7 +293,15 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 		}, func() {
 			ui.Dynamic(func() {
 				noteSize := state.NoteFontSize.Get()
+				uiSize := float32(state.UIFontSize.Get())
 				preserve := state.PreserveBreaks.Get()
+				collapseH := state.CollapseHeight.Get()
+				cols := state.TimelineCols.Get()
+				expandedMap := state.ExpandedMemos.Get()
+				isExpanded := expandedMap[m.Name]
+
+				shouldCollapse := collapseH > 0 && estimateMemoBodyHeight(m.Content, noteSize, cols) > collapseH
+
 				mdOpts := markdown.Options{
 					Theme:              buildMarkdownTheme(noteSize),
 					PreserveLineBreaks: preserve,
@@ -208,8 +310,94 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 						state.ToggleTask(m, line, checked)
 					},
 				}
-				mdEl := markdown.View(m.Content, &mdOpts)
-				mdEl.OnPointer(enterEditOnDoubleClick)
+
+				collapseBtnStyle := s.Of(
+					s.Gap(4),
+					s.Padding(4, 14),
+					s.Radius(999),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(colorCard),
+					s.BorderWidth(1),
+					s.BorderColor(colorBorder),
+					s.TextColor(colorTextMuted),
+					s.Hover(s.Background(colorSubtleHover), s.BorderColor(colorBorderHover), s.TextColor(colorText)),
+				)
+
+				if shouldCollapse && !isExpanded {
+					cardFade := s.Hex("#FFFFFF")
+					if state.DarkMode.Get() {
+						cardFade = s.Hex("#232320")
+					}
+					fadeMask := ui.LinearGradient{
+						Angle: 180,
+						Stops: []ui.GradientStop{
+							{Color: s.RGB(0, 0, 0), At: 0},
+							{Color: s.RGB(0, 0, 0), At: 0.64},
+							{Color: s.Transparent, At: 1},
+						},
+					}
+					bottomGradient := ui.LinearGradient{
+						Angle: 180,
+						Stops: []ui.GradientStop{
+							{Color: cardFade.Alpha(0), At: 0},
+							{Color: cardFade.Alpha(0.76), At: 0.48},
+							{Color: cardFade, At: 0.86},
+							{Color: cardFade, At: 1},
+						},
+					}
+
+					ui.Box().Style(s.Direction(s.Stacked), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+						clipped := ui.Column().Style(
+							s.Width(s.Fill),
+							s.MinWidth(0),
+							s.MaxHeight(float32(collapseH)),
+							s.Overflow(s.Clip),
+						)
+						clipped.Mask(ui.Mask{Image: fadeMask})
+						clipped.Children(func() {
+							mdEl := markdown.View(m.Content, &mdOpts)
+							mdEl.Style(s.Width(s.Fill), s.MinWidth(0))
+							mdEl.OnPointer(enterEditOnDoubleClick)
+						})
+
+						ui.Column().Style(
+							s.Position(s.Absolute),
+							s.Left(0),
+							s.Right(0),
+							s.Bottom(0),
+							s.Height(72),
+							ui.GradientFill(bottomGradient),
+							s.Align(s.Center),
+							s.Justify(s.End),
+							s.Padding(0, 0, 2, 0),
+						).Children(func() {
+							ui.ButtonBase().Style(collapseBtnStyle).Label("展开全文").OnClick(func() {
+								state.ToggleMemoExpanded(m.Name)
+							}).Children(func() {
+								ui.Text("展开").Style(s.FontSize(uiSize - 1), s.FontWeight(s.Medium))
+								ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12))
+							})
+						})
+					})
+				} else {
+					ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(8)).Children(func() {
+						mdEl := markdown.View(m.Content, &mdOpts)
+						mdEl.Style(s.Width(s.Fill), s.MinWidth(0))
+						mdEl.OnPointer(enterEditOnDoubleClick)
+
+						if shouldCollapse && isExpanded {
+							ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+								ui.ButtonBase().Style(collapseBtnStyle).Label("收起全文").OnClick(func() {
+									state.ToggleMemoExpanded(m.Name)
+								}).Children(func() {
+									ui.Text("收起").Style(s.FontSize(uiSize - 1), s.FontWeight(s.Medium))
+									ui.Icon(iconChevronUp).Style(s.Width(12), s.Height(12))
+								})
+							})
+						}
+					})
+				}
 			})
 		})
 
@@ -276,6 +464,7 @@ func renderImageTile(state *AppState, client *memos.Client, a memos.Attachment, 
 
 	tile := ui.ButtonBase().Style(
 		tileStyle,
+		s.MinWidth(0),
 		s.Radius(8),
 		s.Overflow(s.Clip),
 		s.Background(colorSubtleBg),
@@ -307,25 +496,25 @@ func renderImageAttachmentGrid(state *AppState, imageAtts []memos.Attachment) {
 	}
 	switch len(imageAtts) {
 	case 1:
-		renderImageTile(state, client, imageAtts[0], s.Of(s.Width(s.Fill), s.MaxWidth(480), s.Height(260)), openIdx(0))
+		renderImageTile(state, client, imageAtts[0], s.Of(s.Width(s.Fill), s.MaxWidth(480), s.Height(240)), openIdx(0))
 	case 2:
-		ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-			renderImageTile(state, client, imageAtts[0], s.Of(s.Grow(1), s.Height(200)), openIdx(0))
-			renderImageTile(state, client, imageAtts[1], s.Of(s.Grow(1), s.Height(200)), openIdx(1))
+		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+			renderImageTile(state, client, imageAtts[0], s.Of(s.Grow(1), s.Basis(0), s.Height(190)), openIdx(0))
+			renderImageTile(state, client, imageAtts[1], s.Of(s.Grow(1), s.Basis(0), s.Height(190)), openIdx(1))
 		})
 	case 3:
 		// Asymmetric 3-image grid matching Memos web UI: 1 large left + 2 stacked right.
-		ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-			renderImageTile(state, client, imageAtts[0], s.Of(s.Grow(1.25), s.Height(268)), openIdx(0))
-			ui.Column().Style(s.Grow(1), s.Gap(8)).Children(func() {
-				renderImageTile(state, client, imageAtts[1], s.Of(s.Width(s.Fill), s.Height(130)), openIdx(1))
-				renderImageTile(state, client, imageAtts[2], s.Of(s.Width(s.Fill), s.Height(130)), openIdx(2))
+		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+			renderImageTile(state, client, imageAtts[0], s.Of(s.Grow(1.25), s.Basis(0), s.Height(258)), openIdx(0))
+			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8)).Children(func() {
+				renderImageTile(state, client, imageAtts[1], s.Of(s.Width(s.Fill), s.Height(125)), openIdx(1))
+				renderImageTile(state, client, imageAtts[2], s.Of(s.Width(s.Fill), s.Height(125)), openIdx(2))
 			})
 		})
 	default:
-		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 			for i, att := range imageAtts {
-				renderImageTile(state, client, att, s.Of(s.Width(210), s.Height(150)), openIdx(i))
+				renderImageTile(state, client, att, s.Of(s.Width(170), s.Height(130)), openIdx(i))
 			}
 		})
 	}

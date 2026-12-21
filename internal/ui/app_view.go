@@ -43,6 +43,12 @@ func RenderMainView(state *AppState, onPickFile func()) {
 		switch {
 		case state.LightboxOpen.Peek():
 			state.CloseLightbox()
+		case state.ShareMemo.Peek() != nil:
+			state.CloseShareModal()
+		case state.AITagModalOpen.Peek():
+			state.CloseAITagModal()
+		case state.ReadingMemo.Peek() != nil:
+			state.CloseReadingView()
 		case state.ComposerFocus.Peek():
 			state.ComposerFocus.Set(false)
 		case state.EditingMemoID.Peek() != "":
@@ -113,7 +119,22 @@ func RenderMainView(state *AppState, onPickFile func()) {
 			renderComposerFocusOverlay(state, onPickFile)
 		})
 
-		// Layer 4: In-app full-screen Image Lightbox overlay
+		// Layer 4: Centered Floating Reading View modal for long memos
+		ui.Show(func() bool { return state.ReadingMemo.Get() != nil }, func() {
+			renderReadingOverlay(state)
+		})
+
+		// Layer 5: AI Tag Suggestion confirmation modal
+		ui.Show(func() bool { return state.AITagModalOpen.Get() }, func() {
+			renderAITagModal(state)
+		})
+
+		// Layer 6: Styled Share Card export modal
+		ui.Show(func() bool { return state.ShareMemo.Get() != nil }, func() {
+			renderShareModal(state)
+		})
+
+		// Layer 7: In-app full-screen Image Lightbox overlay (always topmost)
 		ui.Show(func() bool { return state.LightboxOpen.Get() }, func() {
 			renderLightboxOverlay(state)
 		})
@@ -633,6 +654,7 @@ func renderSidebar(state *AppState) {
 				menu.Item("切换浅色 / 深色").OnClick(func() { state.ToggleTheme() })
 				menu.Separator()
 				menu.Item("外观与字号设置").OnClick(func() { state.OpenSettings(TabAppearance) })
+				menu.Item("AI 助手设置").OnClick(func() { state.OpenSettings(TabAI) })
 				menu.Item("快捷键与桌面设置").OnClick(func() { state.OpenSettings(TabShortcuts) })
 				menu.Item("账号与连接设置").OnClick(func() { state.OpenSettings(TabAccount) })
 				menu.Item("检查更新...").OnClick(func() { state.CheckForUpdates(true) })
@@ -1200,7 +1222,7 @@ func renderSearchPanelCard(state *AppState) {
 	card := ui.Column().Style(
 		styleCard,
 		s.Width(s.Fill),
-		s.MaxWidth(680),
+		s.MaxWidth(700),
 		s.Padding(18, 20),
 		s.Radius(14),
 		s.Gap(12),
@@ -1208,15 +1230,69 @@ func renderSearchPanelCard(state *AppState) {
 	// Absorb pointer events inside the modal card so clicking empty card padding never dismisses it.
 	card.OnPointer(func(ui.PointerEvent) {})
 	card.Children(func() {
-		// Search input row (rebuilds ONLY when UIFontSize changes, preserving typing focus)
+		// Mode switcher: Keyword Search vs AI Semantic Vector Search
+		ui.Dynamic(func() {
+			uiSize := float32(state.UIFontSize.Get())
+			metaSize := uiSize - 1
+			if metaSize < 11 {
+				metaSize = 11
+			}
+			aiMode := state.AISearchMode.Get()
+			vecSt := state.VecStats.Get()
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Row().Style(s.Gap(4), s.Padding(3), s.Radius(9), s.Background(colorSubtleBg)).Children(func() {
+					kwSt := styleGhostButton
+					aiSt := styleGhostButton
+					if aiMode {
+						aiSt = styleSecondaryButton
+					} else {
+						kwSt = styleSecondaryButton
+					}
+					ui.Button("关键词搜索").Style(kwSt, s.FontSize(metaSize), s.Padding(4, 10)).OnClick(func() {
+						state.AISearchMode.Set(false)
+					})
+					ui.ButtonBase().Style(aiSt, s.Gap(4), s.Padding(4, 10), s.Align(s.Center)).OnClick(func() {
+						state.AISearchMode.Set(true)
+					}).Children(func() {
+						ui.Icon(iconSparkles).Style(s.Width(12), s.Height(12))
+						ui.Text("AI 语义搜索").Style(s.FontSize(metaSize))
+					})
+				})
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					if aiMode && vecSt.Count > 0 {
+						ui.Text(fmt.Sprintf("向量库 %d 条 · %d 维", vecSt.Count, vecSt.Dimension)).Style(s.FontSize(metaSize), s.TextColor(colorTextFaint))
+					}
+					ui.ButtonBase().Style(styleIconButton, s.Padding(5)).Label("关闭搜索").Tooltip("关闭悬浮搜索 (Esc)").OnClick(func() {
+						state.ShowSearch.Set(false)
+					}).Children(func() {
+						ui.Icon(iconClose).Style(s.Width(15), s.Height(15))
+					})
+				})
+			})
+		})
+
+		// Search input row (rebuilds ONLY when UIFontSize or AISearchMode changes, preserving typing focus)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Icon(iconSearch).Style(s.Width(18), s.Height(18), s.TextColor(colorTextMuted))
 			ui.Dynamic(func() {
 				uiSize := float32(state.UIFontSize.Get())
+				aiMode := state.AISearchMode.Get()
+				ph := "搜索关键词或输入 #标签（例如 #日记/学习 笔记）..."
+				if aiMode {
+					ph = "输入自然语言描述要找的笔记内容，按回车执行 AI 语义检索..."
+				}
 				ui.TextInput(state.SearchQuery).
-					Placeholder("搜索关键词或输入 #标签（例如 #日记/学习 笔记）...").
-					OnChange(func() { state.ApplyLocalFilter() }).
+					Placeholder(ph).
+					OnChange(func() {
+						if !state.AISearchMode.Peek() {
+							state.ApplyLocalFilter()
+						}
+					}).
 					OnSubmit(func() {
+						if state.AISearchMode.Peek() {
+							state.RunAISearch()
+							return
+						}
 						state.ApplyLocalFilter()
 						state.ShowSearch.Set(false)
 					}).
@@ -1234,8 +1310,19 @@ func renderSearchPanelCard(state *AppState) {
 				if metaSize < 11 {
 					metaSize = 11
 				}
-				matched := state.TotalMatched.Get()
+				aiMode := state.AISearchMode.Get()
 				q := strings.TrimSpace(state.SearchQuery.Get())
+				if aiMode {
+					lbl := "AI 搜索"
+					if state.AISearchLoading.Get() {
+						lbl = "检索中..."
+					}
+					ui.Button(lbl).Style(styleAccentButton, s.FontSize(metaSize), s.Padding(4, 10)).OnClick(func() {
+						state.RunAISearch()
+					})
+					return
+				}
+				matched := state.TotalMatched.Get()
 				if q != "" {
 					ui.Text(fmt.Sprintf("%d 条匹配", matched)).Style(
 						s.FontSize(metaSize),
@@ -1250,16 +1337,11 @@ func renderSearchPanelCard(state *AppState) {
 					})
 				}
 			})
-			ui.ButtonBase().Style(styleIconButton, s.Padding(5)).Label("关闭搜索").Tooltip("关闭悬浮搜索 (Esc)").OnClick(func() {
-				state.ShowSearch.Set(false)
-			}).Children(func() {
-				ui.Icon(iconClose).Style(s.Width(15), s.Height(15))
-			})
 		})
 
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
 
-		// Reactive filters (范围 + 标签) + live scrollable results + footer hints, all following global UIFontSize
+		// Reactive body: AI Semantic Search view OR Keyword + Tag Filter view
 		ui.Dynamic(func() {
 			uiSize := float32(state.UIFontSize.Get())
 			metaSize := uiSize - 1
@@ -1270,6 +1352,110 @@ func renderSearchPanelCard(state *AppState) {
 			if smallSize < 10 {
 				smallSize = 10
 			}
+			if state.AISearchMode.Get() {
+				vecSt := state.VecStats.Get()
+				loading := state.AISearchLoading.Get()
+				errMsg := state.AISearchError.Get()
+				hits := state.AISearchResults.Get()
+				embBusy := state.EmbeddingBusy.Get()
+				embProg := state.EmbeddingProgress.Get()
+
+				if errMsg != "" {
+					ui.Box().Style(
+						s.Width(s.Fill),
+						s.Padding(9, 12),
+						s.Radius(8),
+						s.Background(colorDangerBg),
+						s.BorderWidth(1),
+						s.BorderColor(colorDanger),
+					).Children(func() {
+						ui.Text(errMsg).Style(s.FontSize(metaSize), s.TextColor(colorDanger))
+					})
+				}
+
+				if vecSt.Count == 0 {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(18, 0), s.Align(s.Center), s.Gap(10)).Children(func() {
+						ui.Text("尚未建立本地向量索引").Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorText))
+						if embProg != "" {
+							ui.Text(embProg).Style(s.FontSize(metaSize), s.TextColor(colorTagText))
+						} else {
+							ui.Text("配置 Embedding 模型并嵌入笔记后，即可按语义相似度检索。" ).Style(s.FontSize(metaSize), s.TextColor(colorTextMuted))
+						}
+						ui.Row().Style(s.Gap(8)).Children(func() {
+							embLbl := "立即嵌入笔记"
+							if embBusy {
+								embLbl = "嵌入中..."
+							}
+							ui.Button(embLbl).Style(styleAccentButton, s.FontSize(metaSize)).OnClick(func() {
+								state.ReembedAllMemos(false)
+							})
+							ui.Button("前往 AI 设置").Style(styleSecondaryButton, s.FontSize(metaSize)).OnClick(func() {
+								state.ShowSearch.Set(false)
+								state.OpenSettings(TabAI)
+							})
+						})
+					})
+				} else if loading {
+					ui.Box().Style(s.Width(s.Fill), s.Padding(24, 0), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						ui.Text("正在生成查询向量并检索相似笔记...").Style(s.FontSize(uiSize), s.TextColor(colorTextMuted))
+					})
+				} else if len(hits) == 0 {
+					ui.Box().Style(s.Width(s.Fill), s.Padding(22, 0), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						ui.Text("输入描述并按回车开始 AI 语义搜索").Style(s.FontSize(uiSize), s.TextColor(colorTextFaint))
+					})
+				} else {
+					ui.Text(fmt.Sprintf("语义相关结果 (%d)", len(hits))).Style(s.FontSize(metaSize), s.FontWeight(s.Medium), s.TextColor(colorTextMuted))
+					ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(320)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							for _, hit := range hits {
+								m := hit.Memo
+								scorePct := int(hit.Score * 100)
+								if scorePct < 0 {
+									scorePct = 0
+								}
+								snippet := calendarSnippet(m)
+								dateStr := memos.FormatMemoDate(m.Timestamp(), time.Now())
+								ui.ButtonBase().Style(
+									s.Width(s.Fill),
+									s.Padding(9, 12),
+									s.Radius(9),
+									s.Align(s.Center),
+									s.Justify(s.SpaceBetween),
+									s.Gap(10),
+									s.Background(s.Hex("#00000000")),
+									s.Hover(s.Background(colorSubtleHover)),
+								).OnClick(func() {
+									state.ShowSearch.Set(false)
+									state.OpenReadingView(m)
+								}).Children(func() {
+									ui.Text(snippet).Style(s.Grow(1), s.FontSize(uiSize), s.TextColor(colorText), s.MaxLines(1))
+									ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+										ui.Text(fmt.Sprintf("%d%%", scorePct)).Style(
+											s.FontSize(smallSize),
+											s.FontWeight(s.Medium),
+											s.Padding(2, 7),
+											s.Radius(999),
+											s.Background(colorTagBg),
+											s.TextColor(colorTagText),
+										)
+										ui.Text(dateStr).Style(s.FontSize(metaSize), s.TextColor(colorTextFaint))
+									})
+								})
+							}
+						})
+					})
+				}
+
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text("↵ 执行向量检索 · 点击结果打开悬浮阅读视图").Style(s.FontSize(metaSize), s.TextColor(colorTextFaint))
+					ui.Button("增量更新索引").Style(styleGhostButton, s.FontSize(metaSize), s.Padding(2, 8)).OnClick(func() {
+						state.ReembedAllMemos(false)
+					})
+				})
+				return
+			}
+
 			activeView := state.ActiveView.Get()
 			query := strings.TrimSpace(state.SearchQuery.Get())
 			allTags := state.AllTagCounts.Get()
@@ -1610,15 +1796,15 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 							return
 						}
 
-						// Multi-column masonry distribution (2 or 3 columns)
+						// Multi-column masonry distribution (2 or 3 equal-width columns with Basis(0)+MinWidth(0) so wide inline images never blow out a column)
 						buckets := make([][]memos.Memo, cols)
 						for i, m := range items {
 							buckets[i%cols] = append(buckets[i%cols], m)
 						}
-						ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(12), s.Align(s.Start)).Children(func() {
 							for c := 0; c < cols; c++ {
 								colItems := buckets[c]
-								ui.Column().Style(s.Grow(1), s.Gap(12)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(12)).Children(func() {
 									for _, m := range colItems {
 										renderMemoCard(state, m)
 									}
@@ -1823,6 +2009,8 @@ func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave 
 		vis := state.DraftVisibility.Get()
 		publishing := state.Publishing.Get()
 		uploading := state.Uploading.Get()
+		formatBusy := state.AIFormatBusy.Get()
+		hasUndo := state.AIFormatUndoText.Get() != "" && state.AIFormatUndoTarget.Get() == "draft"
 
 		visMenu := func(menu *ui.Menu) {
 			menu.Item("仅自己 (Private)").OnClick(func() {
@@ -1875,6 +2063,26 @@ func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave 
 				toolBtn(iconCode, "代码块", "插入代码块 ("+ui.ShortcutText(ui.Cmd, ui.KeyE)+")", func() {
 					appendSnippet(state.Draft, "```\n\n```")
 				})
+
+				ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))
+
+				toolBtn(iconSparkles, "AI 推荐标签", "AI 参考已有标签生成建议（确认后插入）", func() {
+					state.RequestAITagSuggestions(nil)
+				})
+				fmtTip := "AI 优化 Markdown 排版（不改写原意）"
+				if formatBusy {
+					fmtTip = "正在优化排版..."
+				}
+				toolBtn(iconWand, "AI 优化排版", fmtTip, func() {
+					state.OptimizeActiveDraftFormat()
+				})
+				if formatBusy {
+					ui.Text("排版中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTagText))
+				} else if hasUndo {
+					ui.Button("撤销排版").Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 7)).OnClick(func() {
+						state.UndoAIFormat()
+					})
+				}
 
 				ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))
 
