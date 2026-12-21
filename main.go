@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"runtime/debug"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -10,6 +11,8 @@ import (
 )
 
 func main() {
+	// Keep Go heap lean after image decode bursts instead of letting RSS stay high.
+	debug.SetMemoryLimit(256 << 20)
 	mygo.App.SetName("ReMemos")
 
 	cfg, err := config.Load()

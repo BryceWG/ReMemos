@@ -228,23 +228,17 @@ func renderSidebar(state *AppState) {
 			ui.Box().DragWindow().Style(s.Width(s.Fill), s.Height(padTop))
 		})
 
-		// Top Bar: [🏠 主页 ⌄] + [📝] quick-compose button
+		// Top Bar: Direct 1-click [🏠 主页] + direct [↻ 刷新] + [📝 写笔记]
 		ui.Dynamic(func() {
 			uiSize := float32(state.UIFontSize.Get())
+			loading := state.Loading.Get()
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(4, 14, 8, 14),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
 			).Children(func() {
-				homeMenu := func(menu *ui.Menu) {
-					menu.Item("主页时间线").OnClick(func() { state.ClearFilters() })
-					menu.Item("附件库").OnClick(func() { state.OpenAttachments() })
-					menu.Separator()
-					menu.Item("从云端重新同步").OnClick(func() { state.VerifyAndRefresh() })
-					menu.Item("偏好设置").OnClick(func() { state.OpenSettings(TabAccount) })
-				}
-				homeBtn := ui.ButtonBase().Style(
+				ui.ButtonBase().Style(
 					s.Gap(6),
 					s.Padding(5, 8),
 					s.Radius(7),
@@ -253,27 +247,48 @@ func renderSidebar(state *AppState) {
 					s.TextColor(colorText),
 					s.Background(s.Hex("#00000000")),
 					s.Hover(s.Background(colorSubtleHover)),
-				).Children(func() {
+				).Label("主页").Tooltip("一键回到主页时间线并清除筛选").OnClick(func() {
+					state.ClearFilters()
+				}).Children(func() {
 					ui.Icon(iconHome).Style(s.Width(16), s.Height(16), s.TextColor(colorText))
 					ui.Text("主页").Style(s.FontSize(uiSize+1), s.FontWeight(s.Semibold), s.TextColor(colorText))
-					ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(colorTextFaint))
-				})
-				homeBtn.PopoverMenuButton(homeMenu, ui.PopoverMenuButtonOptions{
-					Placement: ui.Placement{Align: s.Start},
 				})
 
-				ui.ButtonBase().Style(
-					s.Padding(6),
-					s.Radius(8),
-					s.Background(colorCard),
-					s.BorderWidth(1),
-					s.BorderColor(colorBorder),
-					s.TextColor(colorTextMuted),
-					s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
-				).Label("写笔记").Tooltip("回到主页写笔记").OnClick(func() {
-					state.PageMode.Set(PageTimeline)
-				}).Children(func() {
-					ui.Icon(iconEdit).Style(s.Width(15), s.Height(15))
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					refreshTip := "立即同步云端笔记与标签"
+					refreshColor := colorTextMuted
+					if loading {
+						refreshTip = "正在同步..."
+						refreshColor = colorAccent
+					}
+					ui.ButtonBase().Style(
+						s.Padding(6),
+						s.Radius(8),
+						s.Background(colorCard),
+						s.BorderWidth(1),
+						s.BorderColor(colorBorder),
+						s.TextColor(refreshColor),
+						s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+					).Label("刷新同步").Tooltip(refreshTip).OnClick(func() {
+						state.VerifyAndRefresh()
+					}).Children(func() {
+						ui.Icon(iconRefresh).Style(s.Width(15), s.Height(15))
+					})
+
+					ui.ButtonBase().Style(
+						s.Padding(6),
+						s.Radius(8),
+						s.Background(colorCard),
+						s.BorderWidth(1),
+						s.BorderColor(colorBorder),
+						s.TextColor(colorTextMuted),
+						s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+					).Label("写笔记").Tooltip("回到主页写笔记").OnClick(func() {
+						state.PageMode.Set(PageTimeline)
+						state.FocusedMemoID.Set("")
+					}).Children(func() {
+						ui.Icon(iconEdit).Style(s.Width(15), s.Height(15))
+					})
 				})
 			})
 		})
@@ -1074,27 +1089,6 @@ func renderComposer(state *AppState, onPickFile func()) {
 			publishing := state.Publishing.Get()
 			uploading := state.Uploading.Get()
 
-			plusMenu := func(menu *ui.Menu) {
-				menu.Item("上传图片 / 附件").OnClick(func() {
-					if onPickFile != nil {
-						onPickFile()
-					}
-				})
-				menu.Separator()
-				menu.Item("插入待办事项 (- [ ] )").OnClick(func() {
-					appendSnippet(state.Draft, "- [ ] ")
-				})
-				menu.Item("插入代码块").OnClick(func() {
-					appendSnippet(state.Draft, "```\n\n```")
-				})
-				menu.Item("插入加粗文本").OnClick(func() {
-					appendSnippet(state.Draft, "**加粗文本**")
-				})
-				menu.Item("插入标签 (#)").OnClick(func() {
-					appendSnippet(state.Draft, "#")
-				})
-			}
-
 			visMenu := func(menu *ui.Menu) {
 				menu.Item("仅自己 (Private)").OnClick(func() {
 					state.DraftVisibility.Set(memos.VisibilityPrivate)
@@ -1107,30 +1101,49 @@ func renderComposer(state *AppState, onPickFile func()) {
 				})
 			}
 
+			toolBtn := func(icon *ui.SVG, label, tip string, onClick func()) {
+				ui.ButtonBase().Style(
+					s.Width(28),
+					s.Height(28),
+					s.Radius(7),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(s.Hex("#00000000")),
+					s.TextColor(colorTextMuted),
+					s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+				).Label(label).Tooltip(tip).OnClick(onClick).Children(func() {
+					ui.Icon(icon).Style(s.Width(15), s.Height(15))
+				})
+			}
+
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
-				s.Padding(2, 0, 0, 0),
+				s.Padding(4, 0, 0, 0),
 			).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					plusBtn := ui.ButtonBase().Style(
-						s.Width(28),
-						s.Height(28),
-						s.Radius(8),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Background(colorCard),
-						s.BorderWidth(1),
-						s.BorderColor(colorBorder),
-						s.TextColor(colorTextMuted),
-						s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
-					).Label("插入或上传").Tooltip("插入格式或上传附件").Children(func() {
-						ui.Icon(iconPlus).Style(s.Width(14), s.Height(14))
+				ui.Row().Style(s.Gap(3), s.Align(s.Center)).Children(func() {
+					// Direct, always-visible 1-click upload & Markdown formatting actions
+					toolBtn(iconImage, "上传附件", "上传图片或文件附件", func() {
+						if onPickFile != nil {
+							onPickFile()
+						}
 					})
-					plusBtn.PopoverMenuButton(plusMenu, ui.PopoverMenuButtonOptions{
-						Placement: ui.Placement{Align: s.Start},
+					toolBtn(iconCheckSq, "插入待办", "插入待办事项 (- [ ] )", func() {
+						appendSnippet(state.Draft, "- [ ] ")
 					})
+					toolBtn(iconTag, "插入标签", "插入标签 (#)", func() {
+						appendSnippetInline(state.Draft, "#")
+					})
+					toolBtn(iconBold, "加粗", "插入加粗文本 (**文字**)", func() {
+						appendSnippetInline(state.Draft, "**加粗**")
+					})
+					toolBtn(iconCode, "代码块", "插入代码块", func() {
+						appendSnippet(state.Draft, "```\n\n```")
+					})
+
+					// Subtle separator before visibility selector
+					ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))
 
 					visBtn := ui.ButtonBase().Style(
 						s.Gap(5),
@@ -1173,6 +1186,7 @@ func renderAttachmentsView(state *AppState) {
 				ui.Dynamic(func() {
 					uiSize := float32(state.UIFontSize.Get())
 					atts := state.Attachments.Get()
+					attLimit := state.AttVisibleLimit.Get()
 					loading := state.LoadingAtts.Get()
 
 					// Build image-only slice for Lightbox navigation across the Attachments Gallery.
@@ -1215,14 +1229,19 @@ func renderAttachmentsView(state *AppState) {
 						ui.Column().Style(styleCard, s.Align(s.Center), s.Padding(40, 20), s.Gap(8)).Children(func() {
 							ui.Icon(iconImage).Style(s.Width(28), s.Height(28), s.TextColor(colorTextFaint))
 							ui.Text("暂无附件").Style(s.FontSize(uiSize+1), s.FontWeight(s.Medium), s.TextColor(colorText))
-							ui.Text("在笔记编辑器点击 + 或直接拖拽图片到窗口即可上传。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+							ui.Text("在笔记编辑器点击图片按钮或直接拖拽图片到窗口即可上传。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
 						})
 						return
 					}
 
+					visibleAtts := atts
+					if attLimit > 0 && len(visibleAtts) > attLimit {
+						visibleAtts = visibleAtts[:attLimit]
+					}
+
 					client := state.clientFrom(state.Config.Peek())
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(12)).Children(func() {
-						for _, att := range atts {
+						for _, att := range visibleAtts {
 							a := att
 							attURL := client.AttachmentURL(a)
 							parentMemo := state.MemoForAttachment(a)
@@ -1279,6 +1298,14 @@ func renderAttachmentsView(state *AppState) {
 							})
 						}
 					})
+
+					if len(visibleAtts) < len(atts) {
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(8, 0)).Children(func() {
+							ui.Button(fmt.Sprintf("显示更多附件 (%d / %d)", len(visibleAtts), len(atts))).
+								Style(styleSecondaryButton, s.FontSize(uiSize)).
+								OnClick(func() { state.ShowMoreAttachments() })
+						})
+					}
 				})
 			})
 		})
@@ -1289,6 +1316,14 @@ func appendSnippet(sig *ui.Signal[string], snippet string) {
 	cur := sig.Peek()
 	if cur != "" && !strings.HasSuffix(cur, "\n") && !strings.HasSuffix(cur, " ") {
 		cur += "\n"
+	}
+	sig.Set(cur + snippet)
+}
+
+func appendSnippetInline(sig *ui.Signal[string], snippet string) {
+	cur := sig.Peek()
+	if cur != "" && !strings.HasSuffix(cur, "\n") && !strings.HasSuffix(cur, " ") {
+		cur += " "
 	}
 	sig.Set(cur + snippet)
 }

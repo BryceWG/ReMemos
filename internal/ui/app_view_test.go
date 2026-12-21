@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"rememos/internal/cache"
 	"rememos/internal/config"
 	"rememos/internal/memos"
 )
@@ -211,5 +212,85 @@ func TestSettingsTabsAndQuickCaptureViews(t *testing.T) {
 	}
 	if w := ttQuick.OwnedWrites(); len(w) > 0 {
 		t.Errorf("quick capture owned writes: %v", w)
+	}
+}
+
+func TestImageFailureDoesNotPoisonCacheAndLightboxSyncsThumbnail(t *testing.T) {
+	cfg := config.Default()
+	cfg.ServerURL = "https://memos.example.com"
+	cfg.AccessToken = "test_token"
+	state := NewAppState(cfg, false)
+
+	att := memos.Attachment{
+		Name:     "attachments/test-retry-img",
+		Filename: fmt.Sprintf("retry-%d.png", time.Now().UnixNano()),
+		Type:     "image/png",
+	}
+	attURL := state.clientFrom(cfg).AttachmentURL(att)
+
+	// Simulate an initial thumbnail failure: must record cooldown without poisoning imgCache with nil.
+	state.markImageFailed(attURL)
+	state.putThumbCache(attURL, nil)
+	state.imgMu.Lock()
+	if _, exists := state.imgCache[attURL]; exists {
+		state.imgMu.Unlock()
+		t.Fatalf("failed image load must not poison imgCache with nil")
+	}
+	state.imgMu.Unlock()
+
+	// Make image bytes available in local disk cache (simulating Lightbox downloading successfully).
+	cache.WriteImage(attURL, TrayIconPNG())
+
+	// Opening Lightbox decodes the image AND MUST sync the thumbnail cache + bump ImgVer.
+	beforeVer := state.ImgVer.Peek()
+	state.OpenLightbox([]memos.Attachment{att}, 0)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if state.LightboxBitmap.Peek() != nil && state.ImgVer.Peek() > beforeVer {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if state.LightboxBitmap.Peek() == nil {
+		t.Fatalf("expected Lightbox to load bitmap")
+	}
+	if state.ImgVer.Peek() <= beforeVer {
+		t.Fatalf("expected Lightbox load to bump ImgVer so timeline thumbnail refreshes")
+	}
+	state.CloseLightbox()
+	if bmp := state.AttachmentBitmap(attURL); bmp == nil {
+		t.Fatalf("expected thumbnail cache to be populated after closing Lightbox")
+	}
+}
+
+func TestAttachmentsPagination(t *testing.T) {
+	cfg := config.Default()
+	cfg.ServerURL = "https://memos.example.com"
+	cfg.AccessToken = "test_token"
+	state := NewAppState(cfg, false)
+
+	atts := make([]memos.Attachment, 30)
+	for i := range atts {
+		atts[i] = memos.Attachment{
+			Name:     fmt.Sprintf("attachments/f%d", i),
+			Filename: fmt.Sprintf("file-%d.pdf", i),
+			Type:     "application/pdf",
+		}
+	}
+	state.Attachments.Set(atts)
+	state.OpenAttachments()
+
+	tt := ui.NewTester(func() {
+		RenderMainView(state, func() {})
+	}, 1100, 780)
+	t.Cleanup(tt.Close)
+
+	if !tt.HasText("显示更多附件 (24 / 30)") {
+		t.Fatalf("expected paginated attachments button for 24 / 30 items")
+	}
+	state.ShowMoreAttachments()
+	tt.Frame()
+	if tt.HasText("显示更多附件") {
+		t.Fatalf("expected ShowMoreAttachments to reveal remaining items")
 	}
 }

@@ -47,10 +47,13 @@ const (
 )
 
 const (
-	maxThumbCache      = 48   // Strict LRU cap for decoded thumbnail bitmaps in RAM
-	thumbMaxSide       = 560  // Max pixel dimension for thumbnails (~0.8MB vs 48MB full-res)
-	lightboxMaxSide    = 1600 // Crisp display resolution for the single open Lightbox image
-	defaultVisiblePage = 25   // Render 25 cards initially to keep DOM & RAM minimal
+	maxThumbCache       = 120  // Enough for 100+ thumbnails without LRU eviction thrashing
+	thumbMaxSide        = 400  // Compact thumbnail dimension (~400KB RGBA vs 48MB full-res)
+	lightboxMaxSide     = 1400 // Crisp display resolution for the single open Lightbox image
+	defaultVisiblePage  = 20   // Render 20 timeline cards initially to keep DOM & RAM minimal
+	defaultAttPage      = 24   // Paginate Attachments Gallery so we never mount 100 images at once
+	maxConcurrentDecode = 2    // Cap concurrent full-image decodes so peak RAM stays flat
+	imageRetryCooldown  = 5 * time.Second
 )
 
 var uncheckedTaskPattern = regexp.MustCompile(`(?m)^\s*(?:[-*+]|\d+[.)])\s+\[ \]`)
@@ -65,12 +68,14 @@ type AppState struct {
 	allMemos      []memos.Memo
 	archivedMemos []memos.Memo
 
-	// Bounded LRU thumbnail cache (URL -> *ui.Bitmap) so RAM stays flat even with many photos.
-	imgMu    sync.Mutex
-	imgCache map[string]*ui.Bitmap
-	imgOrder []string
-	imgLoad  map[string]bool
-	ImgVer   *ui.Signal[int]
+	// Bounded LRU thumbnail cache (URL -> *ui.Bitmap) with decode concurrency limiter.
+	imgMu     sync.Mutex
+	imgCache  map[string]*ui.Bitmap
+	imgOrder  []string
+	imgLoad   map[string]bool
+	imgFailed map[string]time.Time
+	imgSem    chan struct{}
+	ImgVer    *ui.Signal[int]
 
 	Config      *ui.Signal[config.Config]
 	DarkMode    *ui.Signal[bool]
@@ -110,8 +115,9 @@ type AppState struct {
 	SettingsTab   *ui.Signal[SettingsTab]
 
 	// Attachments Gallery page state
-	Attachments *ui.Signal[[]memos.Attachment]
-	LoadingAtts *ui.Signal[bool]
+	Attachments     *ui.Signal[[]memos.Attachment]
+	AttVisibleLimit *ui.Signal[int]
+	LoadingAtts     *ui.Signal[bool]
 
 	// In-app Image Lightbox state
 	LightboxOpen    *ui.Signal[bool]
@@ -153,6 +159,8 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 	return &AppState{
 		imgCache:           make(map[string]*ui.Bitmap),
 		imgLoad:            make(map[string]bool),
+		imgFailed:          make(map[string]time.Time),
+		imgSem:             make(chan struct{}, maxConcurrentDecode),
 		ImgVer:             ui.NewSignal(0),
 		Config:             ui.NewSignal(cfg),
 		DarkMode:           ui.NewSignal(initialDark),
@@ -183,6 +191,7 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		CalMonth:           ui.NewSignal(int(now.Month())),
 		SettingsTab:        ui.NewSignal(TabAccount),
 		Attachments:        ui.NewSignalFunc[[]memos.Attachment](nil, nil),
+		AttVisibleLimit:    ui.NewSignal(defaultAttPage),
 		LoadingAtts:        ui.NewSignal(false),
 		LightboxOpen:       ui.NewSignal(false),
 		LightboxItems:      ui.NewSignalFunc[[]memos.Attachment](nil, nil),
@@ -645,10 +654,16 @@ func (a *AppState) ClearFilters() {
 
 // OpenAttachments switches to the Attachments Gallery page (instant from cache + background refresh).
 func (a *AppState) OpenAttachments() {
+	a.AttVisibleLimit.Set(defaultAttPage)
 	a.PageMode.Set(PageAttachments)
 	if len(a.Attachments.Peek()) == 0 {
 		a.LoadAttachments()
 	}
+}
+
+// ShowMoreAttachments expands the number of rendered cards in the Attachments Gallery.
+func (a *AppState) ShowMoreAttachments() {
+	a.AttVisibleLimit.Set(a.AttVisibleLimit.Peek() + defaultAttPage)
 }
 
 // OpenSettings switches to the Settings page at the requested tab.
@@ -703,6 +718,9 @@ func (a *AppState) loadLightboxBitmap(att memos.Attachment) {
 	a.LightboxLoading.Set(true)
 
 	a.runAsync("加载大图", func() {
+		a.imgSem <- struct{}{}
+		defer func() { <-a.imgSem }()
+
 		data, ok := cache.ReadImage(attURL)
 		if !ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -716,10 +734,29 @@ func (a *AppState) loadLightboxBitmap(att memos.Attachment) {
 			cache.WriteImage(attURL, data)
 		}
 		bmp, err := ui.DecodeBitmapScaled(data, lightboxMaxSide)
+
+		// Populate the thumbnail cache from the same bytes so any previously failed
+		// placeholder tile on the timeline or gallery updates immediately when closing Lightbox.
+		thumbUpdated := false
+		if err == nil {
+			a.imgMu.Lock()
+			hasThumb := a.imgCache[attURL] != nil
+			a.imgMu.Unlock()
+			if !hasThumb {
+				if thumbBmp, tErr := ui.DecodeBitmapScaled(data, thumbMaxSide); tErr == nil && thumbBmp != nil {
+					a.putThumbCache(attURL, thumbBmp)
+					thumbUpdated = true
+				}
+			}
+		}
+
 		a.post(func() {
 			a.LightboxLoading.Set(false)
 			if err == nil && a.LightboxOpen.Peek() {
 				a.LightboxBitmap.Set(bmp)
+			}
+			if thumbUpdated {
+				a.ImgVer.Set(a.ImgVer.Peek() + 1)
 			}
 		})
 	})
@@ -864,6 +901,12 @@ func (a *AppState) VerifyAndRefresh() {
 		a.PageMode.Set(PageSettings)
 		return
 	}
+	// Reset any failed image cooldowns so manual refresh retries failed thumbnails immediately.
+	a.imgMu.Lock()
+	clear(a.imgFailed)
+	a.imgMu.Unlock()
+	a.ImgVer.Set(a.ImgVer.Peek() + 1)
+
 	hadCache := a.HydrateFromCache()
 	if !hadCache {
 		a.Loading.Set(true)
@@ -1237,8 +1280,13 @@ func removeMemoByName(items []memos.Memo, name string) []memos.Memo {
 }
 
 func (a *AppState) putThumbCache(rawURL string, bmp *ui.Bitmap) {
+	if bmp == nil {
+		return
+	}
 	a.imgMu.Lock()
 	defer a.imgMu.Unlock()
+	delete(a.imgFailed, rawURL)
+	delete(a.imgLoad, rawURL)
 	if _, exists := a.imgCache[rawURL]; !exists {
 		a.imgOrder = append(a.imgOrder, rawURL)
 	}
@@ -1252,20 +1300,29 @@ func (a *AppState) putThumbCache(rawURL string, bmp *ui.Bitmap) {
 	}
 }
 
-// AttachmentBitmap returns a downscaled (<=560px) cached thumbnail bitmap from RAM/disk,
-// kicking off a background authenticated download only on cache miss.
+func (a *AppState) markImageFailed(rawURL string) {
+	a.imgMu.Lock()
+	delete(a.imgLoad, rawURL)
+	a.imgFailed[rawURL] = time.Now()
+	a.imgMu.Unlock()
+}
+
+// AttachmentBitmap returns a downscaled (<=400px) cached thumbnail bitmap from RAM/disk,
+// kicking off a bounded-concurrency background download only on cache miss.
 func (a *AppState) AttachmentBitmap(rawURL string) *ui.Bitmap {
 	if rawURL == "" {
 		return nil
 	}
 	a.imgMu.Lock()
-	bmp, ok := a.imgCache[rawURL]
-	loading := a.imgLoad[rawURL]
-	if ok {
+	if bmp, ok := a.imgCache[rawURL]; ok && bmp != nil {
 		a.imgMu.Unlock()
 		return bmp
 	}
-	if loading {
+	if a.imgLoad[rawURL] {
+		a.imgMu.Unlock()
+		return nil
+	}
+	if failedAt, failed := a.imgFailed[rawURL]; failed && time.Since(failedAt) < imageRetryCooldown {
 		a.imgMu.Unlock()
 		return nil
 	}
@@ -1274,6 +1331,9 @@ func (a *AppState) AttachmentBitmap(rawURL string) *ui.Bitmap {
 
 	client := a.clientFrom(a.Config.Peek())
 	a.runAsync("加载缩略图", func() {
+		a.imgSem <- struct{}{}
+		defer func() { <-a.imgSem }()
+
 		data, fromDisk := cache.ReadImage(rawURL)
 		if !fromDisk {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1281,15 +1341,15 @@ func (a *AppState) AttachmentBitmap(rawURL string) *ui.Bitmap {
 			var err error
 			data, err = client.DownloadBytes(ctx, rawURL)
 			if err != nil {
-				a.putThumbCache(rawURL, nil)
+				a.markImageFailed(rawURL)
 				return
 			}
 			cache.WriteImage(rawURL, data)
 		}
-		// DecodeBitmapScaled downscales immediately to <=560px and drops raw bytes (60x less RAM).
+		// DecodeBitmapScaled downscales immediately to <=400px and drops raw bytes.
 		decoded, err := ui.DecodeBitmapScaled(data, thumbMaxSide)
 		if err != nil {
-			a.putThumbCache(rawURL, nil)
+			a.markImageFailed(rawURL)
 			return
 		}
 		a.putThumbCache(rawURL, decoded)
@@ -1300,7 +1360,7 @@ func (a *AppState) AttachmentBitmap(rawURL string) *ui.Bitmap {
 	return nil
 }
 
-// LoadMarkdownImage implements markdown.Options.LoadImage using the disk cache + downscaled decoding.
+// LoadMarkdownImage implements markdown.Options.LoadImage using bounded concurrency + disk cache.
 func (a *AppState) LoadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 	a.imgMu.Lock()
 	if bmp, ok := a.imgCache[rawURL]; ok && bmp != nil {
@@ -1308,6 +1368,9 @@ func (a *AppState) LoadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 		return bmp, nil
 	}
 	a.imgMu.Unlock()
+
+	a.imgSem <- struct{}{}
+	defer func() { <-a.imgSem }()
 
 	data, fromDisk := cache.ReadImage(rawURL)
 	if !fromDisk {
@@ -1321,7 +1384,7 @@ func (a *AppState) LoadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 		}
 		cache.WriteImage(rawURL, data)
 	}
-	bmp, err := ui.DecodeBitmapScaled(data, 900)
+	bmp, err := ui.DecodeBitmapScaled(data, 800)
 	if err != nil {
 		return nil, err
 	}
