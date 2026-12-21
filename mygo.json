@@ -1,0 +1,14 @@
+{
+  "name": "ReMemos",
+  "identifier": "io.rememos.desktop",
+  "version": "0.1.0",
+  "macos": {
+    "category": "public.app-category.productivity",
+    "infoPlist": {
+      "NSHighResolutionCapable": true
+    }
+  },
+  "windows": {
+    "companyName": "ReMemos"
+  }
+}

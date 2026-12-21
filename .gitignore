@@ -1,0 +1,32 @@
+# Compiled binaries & build outputs
+/rememos
+/rememos.exe
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.app/
+/dist/
+/build/
+
+# Go vendor & workspace files
+/vendor/
+go.work
+go.work.sum
+
+# Local config, caches & secrets
+config.json
+*.log
+*.tmp
+
+# OS & Editor metadata
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
