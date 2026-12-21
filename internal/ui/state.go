@@ -13,10 +13,12 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"rememos/internal/ai"
 	"rememos/internal/cache"
 	"rememos/internal/config"
 	"rememos/internal/memos"
 	"rememos/internal/updater"
+	"rememos/internal/vectorstore"
 	"rememos/internal/version"
 )
 
@@ -49,6 +51,7 @@ const (
 	TabAppearance SettingsTab = "appearance"
 	TabEditor     SettingsTab = "editor"
 	TabShortcuts  SettingsTab = "shortcuts"
+	TabAI         SettingsTab = "ai"
 )
 
 const (
@@ -155,6 +158,36 @@ type AppState struct {
 	// Quick capture panel state
 	QuickDraft *ui.Signal[string]
 
+	// Long memo auto-collapse, floating reading view & share-as-image modal
+	CollapseHeight     *ui.Signal[int]
+	ExpandedMemos      *ui.Signal[map[string]bool]
+	ReadingMemo        *ui.Signal[*memos.Memo]
+	ShareMemo          *ui.Signal[*memos.Memo]
+	ShareThemeID       *ui.Signal[string]
+	ShareShowDate      *ui.Signal[bool]
+	ShareShowTags      *ui.Signal[bool]
+	ShareShowWatermark *ui.Signal[bool]
+	ShareExportBusy    *ui.Signal[bool]
+
+	// Local vector store & AI assistant state
+	vecStore           *vectorstore.Store
+	VecStats           *ui.Signal[vectorstore.Stats]
+	AIFormatBusy       *ui.Signal[bool]
+	AIFormatUndoText   *ui.Signal[string]
+	AIFormatUndoTarget *ui.Signal[string]
+	AITagModalOpen     *ui.Signal[bool]
+	AITagTargetMemo    *ui.Signal[*memos.Memo]
+	AITagLoading       *ui.Signal[bool]
+	AITagError         *ui.Signal[string]
+	AITagSuggestions   *ui.Signal[[]ai.TagSuggestion]
+	AITagSelected      *ui.Signal[map[string]bool]
+	AISearchMode       *ui.Signal[bool]
+	AISearchLoading    *ui.Signal[bool]
+	AISearchError      *ui.Signal[string]
+	AISearchResults    *ui.Signal[[]AISearchHit]
+	EmbeddingBusy      *ui.Signal[bool]
+	EmbeddingProgress  *ui.Signal[string]
+
 	// In-app update check state (reads repository version.json)
 	CheckingUpdate  *ui.Signal[bool]
 	UpdateAvailable *ui.Signal[*updater.CheckResult]
@@ -177,6 +210,7 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 	if !cfg.Configured() {
 		initialPage = PageSettings
 	}
+	vecStore := vectorstore.OpenDefault()
 	return &AppState{
 		imgCache:           make(map[string]*ui.Bitmap),
 		imgSigs:            make(map[string]*ui.Signal[*ui.Bitmap]),
@@ -236,6 +270,32 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		EditingMemoID:      ui.NewSignal(""),
 		EditingDraft:       ui.NewSignal(""),
 		QuickDraft:         ui.NewSignal(""),
+		CollapseHeight:     ui.NewSignal(cfg.EffectiveCollapseHeight()),
+		ExpandedMemos:      ui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		ReadingMemo:        ui.NewSignal[*memos.Memo](nil),
+		ShareMemo:          ui.NewSignal[*memos.Memo](nil),
+		ShareThemeID:       ui.NewSignal("minimal"),
+		ShareShowDate:      ui.NewSignal(true),
+		ShareShowTags:      ui.NewSignal(true),
+		ShareShowWatermark: ui.NewSignal(true),
+		ShareExportBusy:    ui.NewSignal(false),
+		vecStore:           vecStore,
+		VecStats:           ui.NewSignal(vecStore.Stats()),
+		AIFormatBusy:       ui.NewSignal(false),
+		AIFormatUndoText:   ui.NewSignal(""),
+		AIFormatUndoTarget: ui.NewSignal(""),
+		AITagModalOpen:     ui.NewSignal(false),
+		AITagTargetMemo:    ui.NewSignal[*memos.Memo](nil),
+		AITagLoading:       ui.NewSignal(false),
+		AITagError:         ui.NewSignal(""),
+		AITagSuggestions:   ui.NewSignalFunc[[]ai.TagSuggestion](nil, nil),
+		AITagSelected:      ui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		AISearchMode:       ui.NewSignal(false),
+		AISearchLoading:    ui.NewSignal(false),
+		AISearchError:      ui.NewSignal(""),
+		AISearchResults:    ui.NewSignalFunc[[]AISearchHit](nil, nil),
+		EmbeddingBusy:      ui.NewSignal(false),
+		EmbeddingProgress:  ui.NewSignal(""),
 		CheckingUpdate:     ui.NewSignal(false),
 		UpdateAvailable:    ui.NewSignal[*updater.CheckResult](nil),
 		UpdateStatusMsg:    ui.NewSignal(""),
@@ -1228,33 +1288,14 @@ func (a *AppState) syncFromServer(manual bool) {
 	client := a.clientFrom(cfg)
 
 	a.runAsync("全量同步笔记", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 
 		// 1. Fetch current user
 		user, userErr := client.GetCurrentUser(ctx)
 
-		// 2. Fetch up to 400 normal memos (paginated in batches of 100) for full local-first filtering & calendar
-		var allNormal []memos.Memo
-		pageToken := ""
-		var listErr error
-		for page := 0; page < 4; page++ {
-			res, err := client.ListMemos(ctx, memos.ListMemosOptions{
-				PageSize:  100,
-				PageToken: pageToken,
-				State:     memos.StateNormal,
-			})
-			if err != nil {
-				listErr = err
-				break
-			}
-			allNormal = append(allNormal, res.Memos...)
-			if res.NextPageToken == "" {
-				break
-			}
-			pageToken = res.NextPageToken
-		}
-
+		// 2. Fetch all normal memos via full cursor pagination for complete local-first filtering, tags, calendar & AI embedding
+		allNormal, listErr := fetchAllMemos(ctx, client, memos.StateNormal)
 		if listErr != nil {
 			a.post(func() {
 				a.Loading.Set(false)
@@ -1269,19 +1310,16 @@ func (a *AppState) syncFromServer(manual bool) {
 			return
 		}
 
-		// 3. Fetch stats (tag counts + full activity timestamps), archived memos, and attachments
+		// 3. Fetch stats (full activity timestamps), all archived memos, and attachments
 		var stats *memos.UserStats
 		if userErr == nil && user != nil && user.Name != "" {
 			stats, _ = client.GetUserStats(ctx, user.Name)
 		}
-		archRes, _ := client.ListMemos(ctx, memos.ListMemosOptions{
-			PageSize: 100,
-			State:    memos.StateArchived,
-		})
+		allArchived, archErr := fetchAllMemos(ctx, client, memos.StateArchived)
 		attRes, _ := client.ListAttachments(ctx, 100)
 
 		tagCounts := memos.AggregateTagMap(allNormal)
-		if stats != nil && len(stats.TagCount) > 0 {
+		if len(tagCounts) == 0 && stats != nil && len(stats.TagCount) > 0 {
 			tagCounts = stats.TagCount
 		}
 		activity := memos.DailyActivity(allNormal)
@@ -1293,9 +1331,6 @@ func (a *AppState) syncFromServer(manual bool) {
 			}
 		}
 		totalCount := len(allNormal)
-		if stats != nil && stats.TotalMemoCount > totalCount {
-			totalCount = stats.TotalMemoCount
-		}
 
 		a.post(func() {
 			a.Loading.Set(false)
@@ -1307,8 +1342,8 @@ func (a *AppState) syncFromServer(manual bool) {
 			}
 			a.mu.Lock()
 			a.allMemos = allNormal
-			if archRes != nil {
-				a.archivedMemos = archRes.Memos
+			if archErr == nil {
+				a.archivedMemos = allArchived
 			}
 			a.mu.Unlock()
 
@@ -1323,8 +1358,47 @@ func (a *AppState) syncFromServer(manual bool) {
 			if manual {
 				a.Toast(fmt.Sprintf("同步完成 · 共 %d 条笔记", totalCount))
 			}
+			a.AutoEmbedPendingMemos()
 		})
 	})
+}
+
+const maxSyncPages = 200 // Safety ceiling (20,000 memos at page_size=100) to prevent runaway loops
+
+// fetchAllMemos paginates through all memos of a given state until NextPageToken is empty,
+// guarding against repeated tokens and deduplicating by memo resource name.
+func fetchAllMemos(ctx context.Context, client *memos.Client, state memos.State) ([]memos.Memo, error) {
+	var out []memos.Memo
+	seenTokens := make(map[string]bool)
+	seenNames := make(map[string]bool)
+	pageToken := ""
+
+	for page := 0; page < maxSyncPages; page++ {
+		res, err := client.ListMemos(ctx, memos.ListMemosOptions{
+			PageSize:  100,
+			PageToken: pageToken,
+			State:     state,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range res.Memos {
+			if m.Name != "" {
+				if seenNames[m.Name] {
+					continue
+				}
+				seenNames[m.Name] = true
+			}
+			out = append(out, m)
+		}
+		nextToken := strings.TrimSpace(res.NextPageToken)
+		if nextToken == "" || len(res.Memos) == 0 || seenTokens[nextToken] {
+			break
+		}
+		seenTokens[nextToken] = true
+		pageToken = nextToken
+	}
+	return out, nil
 }
 
 // LoadStats triggers a lightweight refresh of stats/tags from server.
@@ -1409,6 +1483,7 @@ func (a *AppState) Publish(content string, fromQuick bool) {
 			a.ApplyLocalFilter()
 			a.persistSnapshotAsync()
 			a.Toast("笔记已保存")
+			a.AutoEmbedSingleMemo(*created)
 		})
 	})
 }
@@ -1519,6 +1594,7 @@ func (a *AppState) SaveEdit(m memos.Memo) {
 			a.EditingMemoID.Set("")
 			a.replaceMemo(*updated)
 			a.Toast("已保存修改")
+			a.AutoEmbedSingleMemo(*updated)
 		})
 	})
 }
@@ -1554,8 +1630,10 @@ func (a *AppState) ToggleArchive(m memos.Memo) {
 			a.ApplyLocalFilter()
 			a.persistSnapshotAsync()
 			if next == memos.StateArchived {
+				a.removeMemoEmbedding(m.Name)
 				a.Toast("已归档")
 			} else {
+				a.AutoEmbedSingleMemo(*updated)
 				a.Toast("已恢复到全部笔记")
 			}
 		})
@@ -1581,8 +1659,10 @@ func (a *AppState) Delete(m memos.Memo) {
 			a.mu.Unlock()
 
 			a.SetGlobalTags(memos.AggregateTagMap(allCopy))
+			a.TotalMemos.Set(len(allCopy))
 			a.ApplyLocalFilter()
 			a.persistSnapshotAsync()
+			a.removeMemoEmbedding(m.Name)
 			a.Toast("已删除笔记")
 		})
 	})

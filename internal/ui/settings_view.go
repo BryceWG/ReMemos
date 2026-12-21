@@ -59,6 +59,7 @@ func RenderSettingsView(state *AppState) {
 						{TabAccount, "账号与连接", iconUser},
 						{TabAppearance, "外观与字号", iconType},
 						{TabEditor, "写作与偏好", iconSliders},
+						{TabAI, "AI 助手", iconSparkles},
 						{TabShortcuts, "快捷键与桌面", iconKeyboard},
 					}
 					ui.Row().Style(
@@ -110,6 +111,8 @@ func RenderSettingsView(state *AppState) {
 						renderAppearanceTab(state)
 					case TabEditor:
 						renderEditorPrefsTab(state)
+					case TabAI:
+						renderAISettingsTab(state)
 					case TabShortcuts:
 						renderShortcutsTab(state, keySig, updateURLSig)
 					default:
@@ -440,6 +443,55 @@ func renderEditorPrefsTab(state *AppState) {
 				}
 				ui.Button(lbl).Style(st, s.FontSize(12), s.Padding(5, 12)).OnClick(func() {
 					state.UpdateTypography(state.UIFontSize.Peek(), state.EditorFontSize.Peek(), state.NoteFontSize.Peek(), !preserve)
+				})
+			})
+
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+			// Auto-collapse height threshold for long memos
+			collapseH := state.CollapseHeight.Get()
+			ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text("长笔记自动折叠高度").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
+					ui.Text("时间线中笔记正文超过此高度时自动折叠，可点击展开全文或在悬浮阅读视图中查看。").Style(s.FontSize(12), s.TextColor(colorTextMuted))
+				})
+				presets := []struct {
+					px    int
+					label string
+				}{
+					{0, "不折叠"},
+					{240, "240 px"},
+					{360, "360 px"},
+					{480, "480 px"},
+					{640, "640 px"},
+				}
+				ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					for _, pr := range presets {
+						item := pr
+						st := styleSecondaryButton
+						if collapseH == item.px {
+							st = styleAccentButton
+						}
+						ui.Button(item.label).Style(st, s.FontSize(uiSize)).OnClick(func() {
+							state.UpdateCollapseHeight(item.px)
+						})
+					}
+					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+						ui.Button("-").Style(styleSecondaryButton, s.Padding(4, 10), s.FontSize(12)).OnClick(func() {
+							if collapseH <= 160 {
+								state.UpdateCollapseHeight(0)
+							} else {
+								state.UpdateCollapseHeight(collapseH - 40)
+							}
+						})
+						ui.Button("+").Style(styleSecondaryButton, s.Padding(4, 10), s.FontSize(12)).OnClick(func() {
+							if collapseH == 0 {
+								state.UpdateCollapseHeight(240)
+							} else {
+								state.UpdateCollapseHeight(collapseH + 40)
+							}
+						})
+					})
 				})
 			})
 
