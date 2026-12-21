@@ -27,12 +27,51 @@ type AIProviderConfig struct {
 	Model    string `json:"model,omitempty"`
 }
 
-// AIConfig stores chat model, embedding model, and image-embedding settings.
+// PolishPreset defines one reusable AI polish prompt template.
+type PolishPreset struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Prompt string `json:"prompt"`
+}
+
+// DefaultPolishPresets returns curated built-in AI polish presets.
+func DefaultPolishPresets() []PolishPreset {
+	return []PolishPreset{
+		{
+			ID:     "smooth",
+			Name:   "流畅自然",
+			Prompt: "润色文字使表达更通顺自然、逻辑衔接更流畅，消除语病与重复啰嗦，保持原本的观点、语气和语言不变。",
+		},
+		{
+			ID:     "concise",
+			Name:   "精炼简洁",
+			Prompt: "精简冗余词句，提炼核心信息，让表达更干练清晰、直击重点，不丢失关键事实与细节。",
+		},
+		{
+			ID:     "formal",
+			Name:   "书面专业",
+			Prompt: "将口语化或零散的表达转化为得体、清晰、有条理的书面专业风格，适合文档沉淀、工作汇报或对外分享。",
+		},
+		{
+			ID:     "warm",
+			Name:   "温柔叙事",
+			Prompt: "保留真诚克制的个人随笔质感，让句式更有节奏与画面感，避免过度浮夸或辞藻堆砌。",
+		},
+		{
+			ID:     "english",
+			Name:   "地道英文",
+			Prompt: "将内容润色或改写为自然地道的现代英文表达，兼顾准确度、简洁度与可读性。",
+		},
+	}
+}
+
+// AIConfig stores chat model, embedding model, image-embedding, and polish preset settings.
 type AIConfig struct {
 	Chat              AIProviderConfig `json:"chat,omitempty"`
 	Embedding         AIProviderConfig `json:"embedding,omitempty"`
 	EmbedReuseChatKey *bool            `json:"embedReuseChatKey,omitempty"`
 	EmbedImages       bool             `json:"embedImages,omitempty"`
+	PolishPresets     []PolishPreset   `json:"polishPresets,omitempty"`
 }
 
 // ShouldReuseChatKey reports whether Embedding reuses the Chat endpoint & API key (default true).
@@ -69,6 +108,16 @@ func (a AIConfig) EmbedConfigured() bool {
 	return a.EffectiveEmbedBaseURL() != "" && strings.TrimSpace(a.Embedding.Model) != ""
 }
 
+// EffectivePolishPresets returns configured polish presets or defaults if empty.
+func (a AIConfig) EffectivePolishPresets() []PolishPreset {
+	if len(a.PolishPresets) == 0 {
+		return DefaultPolishPresets()
+	}
+	out := make([]PolishPreset, len(a.PolishPresets))
+	copy(out, a.PolishPresets)
+	return out
+}
+
 // Config persists local desktop client settings on disk.
 type Config struct {
 	ServerURL          string    `json:"serverUrl"`
@@ -80,6 +129,10 @@ type Config struct {
 	UIFontSize         int       `json:"uiFontSize"`
 	EditorFontSize     int       `json:"editorFontSize"`
 	NoteFontSize       int       `json:"noteFontSize"`
+	UIFontFamily       string    `json:"uiFontFamily,omitempty"`
+	EditorFontFamily   string    `json:"editorFontFamily,omitempty"`
+	NoteFontFamily     string    `json:"noteFontFamily,omitempty"`
+	CodeFontFamily     string    `json:"codeFontFamily,omitempty"`
 	PreserveLineBreaks *bool     `json:"preserveLineBreaks,omitempty"`
 	TimelineCols       int       `json:"timelineCols,omitempty"`
 	TimelineFullWidth  bool      `json:"timelineFullWidth,omitempty"`
@@ -117,6 +170,7 @@ func Default() Config {
 			Chat:              AIProviderConfig{Provider: "openai", BaseURL: "https://api.openai.com/v1"},
 			Embedding:         AIProviderConfig{Provider: "openai", BaseURL: "https://api.openai.com/v1"},
 			EmbedReuseChatKey: boolPtr(true),
+			PolishPresets:     DefaultPolishPresets(),
 		},
 	}
 }
@@ -183,6 +237,10 @@ func (c *Config) NormalizeDefaults() {
 	c.UIFontSize = clampInt(c.UIFontSize, 11, 18, 13)
 	c.EditorFontSize = clampInt(c.EditorFontSize, 12, 22, 14)
 	c.NoteFontSize = clampInt(c.NoteFontSize, 12, 22, 14)
+	c.UIFontFamily = strings.TrimSpace(c.UIFontFamily)
+	c.EditorFontFamily = strings.TrimSpace(c.EditorFontFamily)
+	c.NoteFontFamily = strings.TrimSpace(c.NoteFontFamily)
+	c.CodeFontFamily = strings.TrimSpace(c.CodeFontFamily)
 	if c.PreserveLineBreaks == nil {
 		c.PreserveLineBreaks = boolPtr(true)
 	}
@@ -215,6 +273,25 @@ func (c *Config) NormalizeDefaults() {
 	if c.AI.EmbedReuseChatKey == nil {
 		c.AI.EmbedReuseChatKey = boolPtr(true)
 	}
+	var cleanPresets []PolishPreset
+	seenID := make(map[string]bool)
+	for i, p := range c.AI.PolishPresets {
+		name := strings.TrimSpace(p.Name)
+		prompt := strings.TrimSpace(p.Prompt)
+		if name == "" || prompt == "" {
+			continue
+		}
+		id := strings.TrimSpace(p.ID)
+		if id == "" || seenID[id] {
+			id = fmt.Sprintf("preset-%d", i+1)
+		}
+		seenID[id] = true
+		cleanPresets = append(cleanPresets, PolishPreset{ID: id, Name: name, Prompt: prompt})
+	}
+	if len(cleanPresets) == 0 {
+		cleanPresets = DefaultPolishPresets()
+	}
+	c.AI.PolishPresets = cleanPresets
 }
 
 // NormalizeServerURL validates and normalizes a Memos server base URL.

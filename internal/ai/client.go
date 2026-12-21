@@ -413,6 +413,51 @@ func (c *Client) OptimizeFormat(ctx context.Context, model, memoContent string) 
 	return out, nil
 }
 
+// PolishText asks the chat model to polish the memo content according to a user-selected preset prompt,
+// while preserving Markdown syntax, #tags, links, images, and task checkboxes.
+func (c *Client) PolishText(ctx context.Context, model, memoContent, customPrompt string) (string, error) {
+	memoContent = strings.TrimSpace(memoContent)
+	if memoContent == "" {
+		return "", fmt.Errorf("笔记内容为空，无法执行 AI 润色")
+	}
+	customPrompt = strings.TrimSpace(customPrompt)
+	if customPrompt == "" {
+		customPrompt = "润色文字使表达更通顺自然，消除语病与重复啰嗦，保持原本的观点和语言不变。"
+	}
+	sysPrompt := strings.Join([]string{
+		"你是用户的专业写作润色助手。请严格按照以下润色要求改写和打磨笔记内容：",
+		"润色要求：" + customPrompt,
+		"",
+		"通用规则：",
+		"1. 保留原文中的 #标签、链接、图片语法、代码块和待办勾选状态（- [ ] / - [x]）。",
+		"2. 合理保持或优化原有 Markdown 段落与列表结构。",
+		"3. 直接输出润色后的 Markdown 正文，不要包裹在额外的 ```markdown 代码块中，不要添加任何开场白、解释或前后缀。",
+	}, "\n")
+
+	reply, err := c.Chat(ctx, model, []Message{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: memoContent},
+	}, 0.4)
+	if err != nil {
+		return "", err
+	}
+	out := strings.TrimSpace(reply)
+	if strings.HasPrefix(out, "```markdown") || strings.HasPrefix(out, "```md") {
+		if idx := strings.Index(out, "\n"); idx >= 0 {
+			rest := out[idx+1:]
+			if strings.HasSuffix(strings.TrimSpace(rest), "```") {
+				rest = strings.TrimSpace(rest)
+				rest = strings.TrimSuffix(rest, "```")
+				out = strings.TrimSpace(rest)
+			}
+		}
+	}
+	if out == "" {
+		return "", fmt.Errorf("AI 返回了空内容")
+	}
+	return out, nil
+}
+
 // DescribeImageForEmbedding sends an image to an OpenAI-compatible vision chat model
 // to produce a concise factual description suitable for vector embedding.
 func (c *Client) DescribeImageForEmbedding(ctx context.Context, model, mimeType string, imgBytes []byte) (string, error) {

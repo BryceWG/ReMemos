@@ -93,3 +93,47 @@ func TestListModelsAndSuggestTagsAndFormat(t *testing.T) {
 		t.Fatalf("OptimizeFormat: err=%v out=%q", err, formatted)
 	}
 }
+
+func TestPolishText(t *testing.T) {
+	var capturedSystem, capturedUser string
+	c := NewClient("https://example.invalid/v1", "test-key")
+	c.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/v1/chat/completions" {
+				t.Fatalf("unexpected path: %s", r.URL.Path)
+			}
+			var req struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode req: %v", err)
+			}
+			if len(req.Messages) >= 2 {
+				capturedSystem = req.Messages[0].Content
+				capturedUser = req.Messages[1].Content
+			}
+			return jsonResponse(http.StatusOK, "{\"choices\":[{\"message\":{\"content\":\"```markdown\\n润色后的段落 #灵感\\n```\"}}]}"), nil
+		}),
+	}
+
+	out, err := c.PolishText(context.Background(), "gpt-4o-mini", "原始草稿 #灵感", "请更简洁流畅")
+	if err != nil {
+		t.Fatalf("PolishText failed: %v", err)
+	}
+	if !strings.Contains(capturedSystem, "请更简洁流畅") {
+		t.Fatalf("expected custom prompt in system message, got %q", capturedSystem)
+	}
+	if capturedUser != "原始草稿 #灵感" {
+		t.Fatalf("expected raw memo content in user message, got %q", capturedUser)
+	}
+	if out != "润色后的段落 #灵感" {
+		t.Fatalf("expected stripped markdown fence output, got %q", out)
+	}
+
+	if _, err := c.PolishText(context.Background(), "gpt-4o-mini", "   ", "custom"); err == nil {
+		t.Fatalf("expected error on empty content")
+	}
+}
