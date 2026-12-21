@@ -48,5 +48,5 @@ Memos 网页端足够好用，但在桌面上长期挂一个浏览器标签页�
 ```bash
 git clone <repo-url>
 cd rememos
-go run -mod=vendor .
+go run .
 ```

@@ -85,7 +85,7 @@ jobs:
           VERSION: ${{ needs.check-version.outputs.version }}
         run: |
           mkdir -p dist
-          go build -mod=vendor -trimpath \
+          go build -trimpath \
             -ldflags "-s -w -X rememos/internal/version.Version=${VERSION} -X rememos/internal/version.Repo=${{ github.repository }}" \
             -o dist/ReMemos .
 
@@ -153,7 +153,7 @@ jobs:
           VERSION: ${{ needs.check-version.outputs.version }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          go build -mod=vendor -trimpath `
+          go build -trimpath `
             -ldflags "-s -w -H=windowsgui -X rememos/internal/version.Version=$env:VERSION -X rememos/internal/version.Repo=${{ github.repository }}" `
             -o dist/ReMemos.exe .
           Compress-Archive -Path dist/ReMemos.exe -DestinationPath "dist/ReMemos-$env:VERSION-windows-amd64.zip" -Force
