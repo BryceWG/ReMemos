@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,7 @@ type PageMode string
 
 const (
 	PageTimeline    PageMode = "timeline"
+	PageCalendar    PageMode = "calendar"
 	PageAttachments PageMode = "attachments"
 	PageSettings    PageMode = "settings"
 )
@@ -47,11 +50,11 @@ const (
 )
 
 const (
-	maxThumbCache       = 120  // Enough for 100+ thumbnails without LRU eviction thrashing
-	thumbMaxSide        = 400  // Compact thumbnail dimension (~400KB RGBA vs 48MB full-res)
-	lightboxMaxSide     = 1400 // Crisp display resolution for the single open Lightbox image
-	defaultVisiblePage  = 20   // Render 20 timeline cards initially to keep DOM & RAM minimal
-	defaultAttPage      = 24   // Paginate Attachments Gallery so we never mount 100 images at once
+	maxThumbCache       = 180  // Generous LRU cap (~30MB worst-case at 300px) with per-URL signals to prevent thrashing
+	thumbMaxSide        = 300  // Crisp thumbnail size (~250KB RGBA vs 48MB full-res)
+	lightboxMaxSide     = 1280 // Crisp display resolution for the single open Lightbox image
+	defaultVisiblePage  = 15   // Render 15 timeline cards initially to keep DOM & RAM lean
+	defaultAttPage      = 18   // Paginate Attachments Gallery to keep GPU texture memory lean
 	maxConcurrentDecode = 2    // Cap concurrent full-image decodes so peak RAM stays flat
 	imageRetryCooldown  = 5 * time.Second
 )
@@ -71,16 +74,20 @@ type AppState struct {
 	// Bounded LRU thumbnail cache (URL -> *ui.Bitmap) with decode concurrency limiter.
 	imgMu     sync.Mutex
 	imgCache  map[string]*ui.Bitmap
+	imgSigs   map[string]*ui.Signal[*ui.Bitmap]
 	imgOrder  []string
 	imgLoad   map[string]bool
 	imgFailed map[string]time.Time
 	imgSem    chan struct{}
+	freeTimer *time.Timer
 	ImgVer    *ui.Signal[int]
 
-	Config      *ui.Signal[config.Config]
-	DarkMode    *ui.Signal[bool]
-	User        *ui.Signal[*memos.User]
-	OfflineMode *ui.Signal[bool]
+	Config       *ui.Signal[config.Config]
+	DarkMode     *ui.Signal[bool]
+	User         *ui.Signal[*memos.User]
+	OfflineMode  *ui.Signal[bool]
+	Syncing      *ui.Signal[bool]
+	LastSyncedAt *ui.Signal[string]
 
 	// Live typography & reading preferences (persist to config.json on change).
 	UIFontSize     *ui.Signal[int]
@@ -103,16 +110,20 @@ type AppState struct {
 	CollapsedTags *ui.Signal[map[string]bool]
 
 	// Navigation & filters
-	PageMode      *ui.Signal[PageMode]
-	ActiveView    *ui.Signal[ViewFilter]
-	ActiveTag     *ui.Signal[string]
-	SelectedDate  *ui.Signal[string] // "YYYY-MM-DD" or ""
-	FocusedMemoID *ui.Signal[string] // Non-empty when jumping from Attachments Gallery to a specific memo
-	SearchQuery   *ui.Signal[string]
-	ShowSearch    *ui.Signal[bool]
-	CalYear       *ui.Signal[int]
-	CalMonth      *ui.Signal[int] // 1..12
-	SettingsTab   *ui.Signal[SettingsTab]
+	PageMode          *ui.Signal[PageMode]
+	ActiveView        *ui.Signal[ViewFilter]
+	ActiveTag         *ui.Signal[string]
+	SelectedDate      *ui.Signal[string] // "YYYY-MM-DD" or ""
+	FocusedMemoID     *ui.Signal[string] // Non-empty when jumping from Attachments Gallery to a specific memo
+	SearchQuery       *ui.Signal[string]
+	ShowSearch        *ui.Signal[bool]
+	CalYear           *ui.Signal[int]
+	CalMonth          *ui.Signal[int] // 1..12
+	SettingsTab       *ui.Signal[SettingsTab]
+	TimelineCols      *ui.Signal[int]    // 1 (列表), 2, 3
+	TimelineFullWidth *ui.Signal[bool]   // 全宽显示
+	SortBy            *ui.Signal[string] // "create_time" or "update_time"
+	SortDesc          *ui.Signal[bool]   // true = 最新优先, false = 最早优先
 
 	// Attachments Gallery page state
 	Attachments     *ui.Signal[[]memos.Attachment]
@@ -132,6 +143,8 @@ type AppState struct {
 	PendingAttachments *ui.Signal[[]memos.Attachment]
 	Publishing         *ui.Signal[bool]
 	Uploading          *ui.Signal[bool]
+	ComposerFocus      *ui.Signal[bool]
+	ComposerPreview    *ui.Signal[bool]
 
 	// Inline editor state
 	EditingMemoID *ui.Signal[string]
@@ -158,6 +171,7 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 	}
 	return &AppState{
 		imgCache:           make(map[string]*ui.Bitmap),
+		imgSigs:            make(map[string]*ui.Signal[*ui.Bitmap]),
 		imgLoad:            make(map[string]bool),
 		imgFailed:          make(map[string]time.Time),
 		imgSem:             make(chan struct{}, maxConcurrentDecode),
@@ -166,6 +180,8 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		DarkMode:           ui.NewSignal(initialDark),
 		User:               ui.NewSignal[*memos.User](nil),
 		OfflineMode:        ui.NewSignal(false),
+		Syncing:            ui.NewSignal(false),
+		LastSyncedAt:       ui.NewSignal(""),
 		UIFontSize:         ui.NewSignal(cfg.UIFontSize),
 		EditorFontSize:     ui.NewSignal(cfg.EditorFontSize),
 		NoteFontSize:       ui.NewSignal(cfg.NoteFontSize),
@@ -190,6 +206,10 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		CalYear:            ui.NewSignal(now.Year()),
 		CalMonth:           ui.NewSignal(int(now.Month())),
 		SettingsTab:        ui.NewSignal(TabAccount),
+		TimelineCols:       ui.NewSignal(cfg.TimelineCols),
+		TimelineFullWidth:  ui.NewSignal(cfg.TimelineFullWidth),
+		SortBy:             ui.NewSignal(cfg.SortBy),
+		SortDesc:           ui.NewSignal(cfg.ShouldSortDesc()),
 		Attachments:        ui.NewSignalFunc[[]memos.Attachment](nil, nil),
 		AttVisibleLimit:    ui.NewSignal(defaultAttPage),
 		LoadingAtts:        ui.NewSignal(false),
@@ -203,6 +223,8 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		PendingAttachments: ui.NewSignalFunc[[]memos.Attachment](nil, nil),
 		Publishing:         ui.NewSignal(false),
 		Uploading:          ui.NewSignal(false),
+		ComposerFocus:      ui.NewSignal(false),
+		ComposerPreview:    ui.NewSignal(cfg.ComposerPreview),
 		EditingMemoID:      ui.NewSignal(""),
 		EditingDraft:       ui.NewSignal(""),
 		QuickDraft:         ui.NewSignal(""),
@@ -383,28 +405,39 @@ func (a *AppState) ApplyLocalFilter() {
 		if date != "" && m.Timestamp().Local().Format("2006-01-02") != date {
 			continue
 		}
-		if query != "" {
-			if !strings.Contains(strings.ToLower(m.Content), query) {
-				matchedTag := false
-				for _, t := range memos.ExtractTags(m) {
-					if strings.Contains(strings.ToLower(t), query) {
-						matchedTag = true
-						break
-					}
-				}
-				if !matchedTag {
-					continue
-				}
-			}
+		if query != "" && !memoMatchesSearchQuery(m, query) {
+			continue
 		}
 		filtered = append(filtered, m)
 	}
+
+	// Sort filtered memos: pinned first, then by SortBy (create_time / update_time) & SortDesc.
+	sortBy := a.SortBy.Peek()
+	sortDesc := a.SortDesc.Peek()
+	sort.SliceStable(filtered, func(i, j int) bool {
+		if filtered[i].Pinned != filtered[j].Pinned {
+			return filtered[i].Pinned
+		}
+		ti := memoSortTime(filtered[i], sortBy)
+		tj := memoSortTime(filtered[j], sortBy)
+		if sortDesc {
+			return ti.After(tj)
+		}
+		return ti.Before(tj)
+	})
 
 	a.TotalMatched.Set(len(filtered))
 	if len(filtered) > limit {
 		filtered = filtered[:limit]
 	}
 	a.Memos.Set(filtered)
+}
+
+func memoSortTime(m memos.Memo, sortBy string) time.Time {
+	if sortBy == "update_time" && !m.UpdateTime.IsZero() {
+		return m.UpdateTime
+	}
+	return m.Timestamp()
 }
 
 // memoMatchesTag matches exact tag or any nested child tag (e.g. clicking "个人" matches "个人/文章").
@@ -416,6 +449,88 @@ func memoMatchesTag(m memos.Memo, target string) bool {
 		}
 	}
 	return false
+}
+
+// memoMatchesSearchQuery supports mixed keyword + #tag tokens (e.g. "#日记/学习 笔记").
+func memoMatchesSearchQuery(m memos.Memo, lowerQuery string) bool {
+	tokens := strings.Fields(lowerQuery)
+	if len(tokens) == 0 {
+		return true
+	}
+	lowerContent := strings.ToLower(m.Content)
+	tags := memos.ExtractTags(m)
+	for _, tok := range tokens {
+		if strings.HasPrefix(tok, "#") {
+			wantTag := strings.TrimPrefix(tok, "#")
+			if wantTag == "" {
+				continue
+			}
+			found := false
+			for _, t := range tags {
+				if strings.Contains(strings.ToLower(t), wantTag) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+			continue
+		}
+		if strings.Contains(lowerContent, tok) {
+			continue
+		}
+		foundTag := false
+		for _, t := range tags {
+			if strings.Contains(strings.ToLower(t), tok) {
+				foundTag = true
+				break
+			}
+		}
+		if !foundTag {
+			return false
+		}
+	}
+	return true
+}
+
+// MonthMemoMap returns all cached normal memos in the given year & month keyed by "YYYY-MM-DD".
+func (a *AppState) MonthMemoMap(year, month int) map[string][]memos.Memo {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := make(map[string][]memos.Memo)
+	for _, m := range a.allMemos {
+		ts := m.Timestamp().Local()
+		if ts.Year() == year && int(ts.Month()) == month {
+			key := ts.Format("2006-01-02")
+			out[key] = append(out[key], m)
+		}
+	}
+	return out
+}
+
+// MemosOnDate returns all cached normal memos written on dateStr ("YYYY-MM-DD").
+func (a *AppState) MemosOnDate(dateStr string) []memos.Memo {
+	if dateStr == "" {
+		return nil
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	var out []memos.Memo
+	for _, m := range a.allMemos {
+		if m.Timestamp().Local().Format("2006-01-02") == dateStr {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ActiveEditorDraft returns EditingDraft when inline editing a memo, otherwise the main composer Draft.
+func (a *AppState) ActiveEditorDraft() *ui.Signal[string] {
+	if a.EditingMemoID.Peek() != "" {
+		return a.EditingDraft
+	}
+	return a.Draft
 }
 
 // ShowMoreLocal expands the number of rendered cards from the local filtered cache.
@@ -545,6 +660,64 @@ func (a *AppState) UpdateEditorPrefs(vis memos.Visibility, pageSize int) {
 	_ = config.Save(cfg)
 }
 
+// SetTimelineCols updates and persists the timeline column count (1, 2, or 3).
+func (a *AppState) SetTimelineCols(cols int) {
+	cfg := a.Config.Peek()
+	cfg.TimelineCols = cols
+	if cols > 1 {
+		cfg.TimelineFullWidth = true
+	}
+	cfg.NormalizeDefaults()
+	a.TimelineCols.Set(cfg.TimelineCols)
+	a.TimelineFullWidth.Set(cfg.TimelineFullWidth)
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+}
+
+// SetTimelineFullWidth updates and persists the full-width timeline preference.
+func (a *AppState) SetTimelineFullWidth(full bool) {
+	cfg := a.Config.Peek()
+	cfg.TimelineFullWidth = full
+	cfg.NormalizeDefaults()
+	a.TimelineFullWidth.Set(cfg.TimelineFullWidth)
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+}
+
+// SetSortBy updates and persists the memo sort field (create_time / update_time).
+func (a *AppState) SetSortBy(sortBy string) {
+	cfg := a.Config.Peek()
+	cfg.SortBy = sortBy
+	cfg.NormalizeDefaults()
+	a.SortBy.Set(cfg.SortBy)
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+	a.ApplyLocalFilter()
+}
+
+// SetSortDesc updates and persists the memo sort direction (true = newest first).
+func (a *AppState) SetSortDesc(desc bool) {
+	cfg := a.Config.Peek()
+	d := desc
+	cfg.SortDesc = &d
+	cfg.NormalizeDefaults()
+	a.SortDesc.Set(cfg.ShouldSortDesc())
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+	a.ApplyLocalFilter()
+}
+
+// ToggleComposerPreview toggles and persists live Markdown preview mode.
+func (a *AppState) ToggleComposerPreview() {
+	next := !a.ComposerPreview.Peek()
+	cfg := a.Config.Peek()
+	cfg.ComposerPreview = next
+	cfg.NormalizeDefaults()
+	a.ComposerPreview.Set(next)
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+}
+
 // UpdateShortcut updates the global shortcut live and persists it.
 func (a *AppState) UpdateShortcut(newKey string) error {
 	newKey = strings.TrimSpace(newKey)
@@ -652,6 +825,12 @@ func (a *AppState) ClearFilters() {
 	a.ApplyLocalFilter()
 }
 
+// OpenCalendar switches to the full-page monthly Calendar view.
+func (a *AppState) OpenCalendar() {
+	a.PageMode.Set(PageCalendar)
+	a.FocusedMemoID.Set("")
+}
+
 // OpenAttachments switches to the Attachments Gallery page (instant from cache + background refresh).
 func (a *AppState) OpenAttachments() {
 	a.AttVisibleLimit.Set(defaultAttPage)
@@ -706,6 +885,7 @@ func (a *AppState) CloseLightbox() {
 	a.LightboxOpen.Set(false)
 	a.LightboxBitmap.Set(nil)
 	a.LightboxLoading.Set(false)
+	a.scheduleFreeOSMemory()
 }
 
 func (a *AppState) loadLightboxBitmap(att memos.Attachment) {
@@ -737,15 +917,16 @@ func (a *AppState) loadLightboxBitmap(att memos.Attachment) {
 
 		// Populate the thumbnail cache from the same bytes so any previously failed
 		// placeholder tile on the timeline or gallery updates immediately when closing Lightbox.
-		thumbUpdated := false
+		var thumbBmp *ui.Bitmap
+		var evicted []string
 		if err == nil {
 			a.imgMu.Lock()
 			hasThumb := a.imgCache[attURL] != nil
 			a.imgMu.Unlock()
 			if !hasThumb {
-				if thumbBmp, tErr := ui.DecodeBitmapScaled(data, thumbMaxSide); tErr == nil && thumbBmp != nil {
-					a.putThumbCache(attURL, thumbBmp)
-					thumbUpdated = true
+				if decodedThumb, tErr := ui.DecodeBitmapScaled(data, thumbMaxSide); tErr == nil && decodedThumb != nil {
+					thumbBmp = decodedThumb
+					evicted = a.putThumbCache(attURL, decodedThumb)
 				}
 			}
 		}
@@ -755,7 +936,8 @@ func (a *AppState) loadLightboxBitmap(att memos.Attachment) {
 			if err == nil && a.LightboxOpen.Peek() {
 				a.LightboxBitmap.Set(bmp)
 			}
-			if thumbUpdated {
+			if thumbBmp != nil {
+				a.applyThumbSignalUpdates(attURL, thumbBmp, evicted)
 				a.ImgVer.Set(a.ImgVer.Peek() + 1)
 			}
 		})
@@ -893,24 +1075,45 @@ func (a *AppState) persistSnapshotAsync() {
 	}()
 }
 
-// VerifyAndRefresh hydrates immediately from local disk cache, then syncs all memos, stats,
-// archived memos, and attachments from the server in the background (falling back cleanly to offline mode).
+// VerifyAndRefresh hydrates immediately from local disk cache, then syncs in the background.
 func (a *AppState) VerifyAndRefresh() {
+	a.syncFromServer(false)
+}
+
+// ManualRefresh triggers an explicit user-initiated sync with clear visual & toast feedback.
+func (a *AppState) ManualRefresh() {
+	a.syncFromServer(true)
+}
+
+func (a *AppState) syncFromServer(manual bool) {
 	cfg := a.Config.Peek()
 	if !cfg.Configured() {
 		a.PageMode.Set(PageSettings)
 		return
 	}
-	// Reset any failed image cooldowns so manual refresh retries failed thumbnails immediately.
+	if a.Syncing.Peek() {
+		if manual {
+			a.Toast("正在同步中，请稍候...")
+		}
+		return
+	}
+	// Reset any failed image cooldowns and retry only previously failed thumbnails.
 	a.imgMu.Lock()
+	failedURLs := make([]string, 0, len(a.imgFailed))
+	for u := range a.imgFailed {
+		failedURLs = append(failedURLs, u)
+	}
 	clear(a.imgFailed)
 	a.imgMu.Unlock()
-	a.ImgVer.Set(a.ImgVer.Peek() + 1)
+	for _, u := range failedURLs {
+		a.EnsureThumbnail(u)
+	}
 
 	hadCache := a.HydrateFromCache()
 	if !hadCache {
 		a.Loading.Set(true)
 	}
+	a.Syncing.Set(true)
 	a.ErrorMsg.Set("")
 	client := a.clientFrom(cfg)
 
@@ -945,9 +1148,10 @@ func (a *AppState) VerifyAndRefresh() {
 		if listErr != nil {
 			a.post(func() {
 				a.Loading.Set(false)
+				a.Syncing.Set(false)
 				if hadCache {
 					a.OfflineMode.Set(true)
-					a.Toast("当前处于离线模式，已加载本地缓存")
+					a.Toast("同步失败，当前使用本地缓存")
 				} else {
 					a.showError("同步失败: " + listErr.Error())
 				}
@@ -985,7 +1189,9 @@ func (a *AppState) VerifyAndRefresh() {
 
 		a.post(func() {
 			a.Loading.Set(false)
+			a.Syncing.Set(false)
 			a.OfflineMode.Set(false)
+			a.LastSyncedAt.Set(time.Now().Format("15:04"))
 			if user != nil {
 				a.User.Set(user)
 			}
@@ -1004,6 +1210,9 @@ func (a *AppState) VerifyAndRefresh() {
 			}
 			a.ApplyLocalFilter()
 			a.persistSnapshotAsync()
+			if manual {
+				a.Toast(fmt.Sprintf("同步完成 · 共 %d 条笔记", totalCount))
+			}
 		})
 	})
 }
@@ -1279,9 +1488,9 @@ func removeMemoByName(items []memos.Memo, name string) []memos.Memo {
 	return out
 }
 
-func (a *AppState) putThumbCache(rawURL string, bmp *ui.Bitmap) {
+func (a *AppState) putThumbCache(rawURL string, bmp *ui.Bitmap) []string {
 	if bmp == nil {
-		return
+		return nil
 	}
 	a.imgMu.Lock()
 	defer a.imgMu.Unlock()
@@ -1292,12 +1501,46 @@ func (a *AppState) putThumbCache(rawURL string, bmp *ui.Bitmap) {
 	}
 	a.imgCache[rawURL] = bmp
 	// Evict oldest thumbnails past LRU limit to bound RAM strictly.
+	var evicted []string
 	for len(a.imgOrder) > maxThumbCache {
 		evict := a.imgOrder[0]
 		a.imgOrder = a.imgOrder[1:]
 		delete(a.imgCache, evict)
 		delete(a.imgLoad, evict)
+		evicted = append(evicted, evict)
 	}
+	return evicted
+}
+
+func (a *AppState) applyThumbSignalUpdates(rawURL string, bmp *ui.Bitmap, evicted []string) {
+	a.imgMu.Lock()
+	sig := a.imgSigs[rawURL]
+	var evictedSigs []*ui.Signal[*ui.Bitmap]
+	for _, ev := range evicted {
+		if es := a.imgSigs[ev]; es != nil {
+			evictedSigs = append(evictedSigs, es)
+		}
+	}
+	a.imgMu.Unlock()
+	if sig != nil {
+		sig.Set(bmp)
+	}
+	for _, es := range evictedSigs {
+		es.Set(nil)
+	}
+}
+
+// ThumbSignal returns a dedicated per-URL bitmap signal so updating or evicting
+// one thumbnail NEVER triggers unrelated image tiles to re-evaluate or reload.
+func (a *AppState) ThumbSignal(rawURL string) *ui.Signal[*ui.Bitmap] {
+	a.imgMu.Lock()
+	defer a.imgMu.Unlock()
+	if sig, ok := a.imgSigs[rawURL]; ok {
+		return sig
+	}
+	sig := ui.NewSignal[*ui.Bitmap](a.imgCache[rawURL])
+	a.imgSigs[rawURL] = sig
+	return sig
 }
 
 func (a *AppState) markImageFailed(rawURL string) {
@@ -1307,24 +1550,28 @@ func (a *AppState) markImageFailed(rawURL string) {
 	a.imgMu.Unlock()
 }
 
-// AttachmentBitmap returns a downscaled (<=400px) cached thumbnail bitmap from RAM/disk,
-// kicking off a bounded-concurrency background download only on cache miss.
-func (a *AppState) AttachmentBitmap(rawURL string) *ui.Bitmap {
+// EnsureThumbnail kicks off a bounded-concurrency background download/decode on cache miss.
+// Call this once on tile mount or explicit retry — never inside a reactive ui.Image getter.
+func (a *AppState) EnsureThumbnail(rawURL string) {
 	if rawURL == "" {
-		return nil
+		return
 	}
 	a.imgMu.Lock()
 	if bmp, ok := a.imgCache[rawURL]; ok && bmp != nil {
+		sig := a.imgSigs[rawURL]
 		a.imgMu.Unlock()
-		return bmp
+		if sig != nil && sig.Peek() == nil {
+			a.post(func() { sig.Set(bmp) })
+		}
+		return
 	}
 	if a.imgLoad[rawURL] {
 		a.imgMu.Unlock()
-		return nil
+		return
 	}
 	if failedAt, failed := a.imgFailed[rawURL]; failed && time.Since(failedAt) < imageRetryCooldown {
 		a.imgMu.Unlock()
-		return nil
+		return
 	}
 	a.imgLoad[rawURL] = true
 	a.imgMu.Unlock()
@@ -1346,18 +1593,46 @@ func (a *AppState) AttachmentBitmap(rawURL string) *ui.Bitmap {
 			}
 			cache.WriteImage(rawURL, data)
 		}
-		// DecodeBitmapScaled downscales immediately to <=400px and drops raw bytes.
+		// DecodeBitmapScaled downscales immediately to <=300px and drops raw bytes.
 		decoded, err := ui.DecodeBitmapScaled(data, thumbMaxSide)
 		if err != nil {
 			a.markImageFailed(rawURL)
 			return
 		}
-		a.putThumbCache(rawURL, decoded)
+		evicted := a.putThumbCache(rawURL, decoded)
+		a.scheduleFreeOSMemory()
 		a.post(func() {
-			a.ImgVer.Set(a.ImgVer.Peek() + 1)
+			a.applyThumbSignalUpdates(rawURL, decoded, evicted)
 		})
 	})
+}
+
+// AttachmentBitmap returns a downscaled cached thumbnail bitmap if present, or triggers EnsureThumbnail.
+func (a *AppState) AttachmentBitmap(rawURL string) *ui.Bitmap {
+	if rawURL == "" {
+		return nil
+	}
+	a.imgMu.Lock()
+	if bmp, ok := a.imgCache[rawURL]; ok && bmp != nil {
+		a.imgMu.Unlock()
+		return bmp
+	}
+	a.imgMu.Unlock()
+	a.EnsureThumbnail(rawURL)
 	return nil
+}
+
+// scheduleFreeOSMemory debounces returning temporary full-res decode buffers back to the OS.
+func (a *AppState) scheduleFreeOSMemory() {
+	a.imgMu.Lock()
+	if a.freeTimer != nil {
+		a.freeTimer.Reset(1200 * time.Millisecond)
+	} else {
+		a.freeTimer = time.AfterFunc(1200*time.Millisecond, func() {
+			debug.FreeOSMemory()
+		})
+	}
+	a.imgMu.Unlock()
 }
 
 // LoadMarkdownImage implements markdown.Options.LoadImage using bounded concurrency + disk cache.

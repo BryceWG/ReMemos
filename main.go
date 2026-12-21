@@ -11,8 +11,9 @@ import (
 )
 
 func main() {
-	// Keep Go heap lean after image decode bursts instead of letting RSS stay high.
-	debug.SetMemoryLimit(256 << 20)
+	// Aggressive GC + tight 96MB soft heap limit keeps native desktop RAM lean.
+	debug.SetGCPercent(35)
+	debug.SetMemoryLimit(96 << 20)
 	mygo.App.SetName("ReMemos")
 
 	cfg, err := config.Load()
@@ -37,8 +38,20 @@ func main() {
 			mainWin.Focus()
 		}
 
+		// Lazily create Quick Capture window on first use so startup does not allocate a second GPU surface.
 		toggleQuick := func() {
 			if quickWin == nil {
+				quickWin = mygo.NewWindow(mygo.WindowOptions{
+					Title:     "快速记录 · ReMemos",
+					Width:     540,
+					Height:    290,
+					Panel:     true,
+					Frameless: true,
+					Content: ui.View(func() {
+						rememosui.RenderQuickCapture(state, func() { quickWin.Hide() })
+					}),
+				})
+				quickWin.Focus()
 				return
 			}
 			if quickWin.IsVisible() {
@@ -95,18 +108,6 @@ func main() {
 			for _, p := range e.Paths {
 				state.UploadAttachment(p)
 			}
-		})
-
-		quickWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "快速记录 · ReMemos",
-			Width:     540,
-			Height:    290,
-			Panel:     true,
-			Hidden:    true,
-			Frameless: true,
-			Content: ui.View(func() {
-				rememosui.RenderQuickCapture(state, func() { quickWin.Hide() })
-			}),
 		})
 
 		// System Menu Bar / Tray Icon

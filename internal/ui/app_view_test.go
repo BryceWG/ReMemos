@@ -285,12 +285,90 @@ func TestAttachmentsPagination(t *testing.T) {
 	}, 1100, 780)
 	t.Cleanup(tt.Close)
 
-	if !tt.HasText("显示更多附件 (24 / 30)") {
-		t.Fatalf("expected paginated attachments button for 24 / 30 items")
+	if !tt.HasText("显示更多附件 (18 / 30)") {
+		t.Fatalf("expected paginated attachments button for 18 / 30 items")
 	}
 	state.ShowMoreAttachments()
 	tt.Frame()
 	if tt.HasText("显示更多附件") {
 		t.Fatalf("expected ShowMoreAttachments to reveal remaining items")
+	}
+}
+
+func TestCalendarPageTimelineDisplaySearchTagFocusAndPreview(t *testing.T) {
+	cfg := config.Default()
+	cfg.ServerURL = "https://memos.example.com"
+	cfg.AccessToken = "test_token"
+	state := NewAppState(cfg, false)
+	state.SetGlobalTags(map[string]int{"个人/文章": 1, "dev/go/ui": 1})
+	state.SetMemos(sampleMemos())
+
+	tt := ui.NewTester(func() {
+		RenderMainView(state, func() {})
+	}, 1200, 820)
+	t.Cleanup(tt.Close)
+
+	// 1. Full-page Calendar view
+	state.OpenCalendar()
+	tt.Frame()
+	if !tt.HasText("今天") || !tt.HasText("日历") {
+		t.Fatalf("expected full-page calendar view with 今天 and active 日历 pill")
+	}
+
+	// 2. Back to timeline + multi-column & sort toggle
+	state.PageMode.Set(PageTimeline)
+	state.TimelineCols.Set(2)
+	state.TimelineFullWidth.Set(true)
+	state.SortDesc.Set(false)
+	state.ApplyLocalFilter()
+	tt.Frame()
+
+	// 3. Mixed #tag + keyword search panel
+	state.ShowSearch.Set(true)
+	state.SearchQuery.Set("#个人/文章 想法")
+	state.ApplyLocalFilter()
+	tt.Frame()
+	if len(state.Memos.Peek()) != 1 || state.Memos.Peek()[0].Name != "memos/1" {
+		t.Fatalf("expected #tag + keyword search to match memos/1, got %d", len(state.Memos.Peek()))
+	}
+	state.SearchQuery.Set("")
+	state.ShowSearch.Set(false)
+	state.ApplyLocalFilter()
+	tt.Frame()
+
+	// 4. Composer Live Markdown Preview & Focus Mode overlay
+	state.Draft.Set("# 测试\n- [ ] 可以\n**123**")
+	state.ComposerPreview.Set(true)
+	tt.Frame()
+	if !tt.HasText("Markdown 实时预览") {
+		t.Fatalf("expected live markdown preview pane")
+	}
+	state.ComposerFocus.Set(true)
+	tt.Frame()
+	if !tt.HasText("聚焦写作 · Esc 退出") {
+		t.Fatalf("expected composer focus mode overlay")
+	}
+	state.ComposerFocus.Set(false)
+	state.ComposerPreview.Set(false)
+	tt.Frame()
+
+	// 5. Syncing indicator feedback
+	state.Syncing.Set(true)
+	tt.Frame()
+	if !tt.HasText("同步中") {
+		t.Fatalf("expected syncing badge on refresh button")
+	}
+	state.Syncing.Set(false)
+	state.LastSyncedAt.Set("16:45")
+	tt.Frame()
+	if !tt.HasText("已同步 16:45") {
+		t.Fatalf("expected last synced timestamp in sidebar")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
 	}
 }

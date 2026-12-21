@@ -499,6 +499,57 @@ func renderShortcutsTab(state *AppState, keySig *ui.Signal[string]) {
 			})
 		})
 
+		// In-app keyboard shortcuts cheat sheet
+		ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text("应用内快捷键").Style(s.FontSize(uiSize+2), s.FontWeight(s.Semibold), s.TextColor(colorText))
+					ui.Text("编辑、搜索、导航与预览均支持键盘直达。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+				})
+
+				shortcuts := []struct {
+					keys string
+					desc string
+				}{
+					{ui.ShortcutText(ui.Cmd, ui.KeyK) + " / " + ui.ShortcutText(ui.Cmd, ui.KeyF), "打开或关闭搜索面板（支持 #标签 搜索）"},
+					{ui.ShortcutText(ui.Cmd, ui.KeyR), "立即同步云端笔记与标签"},
+					{ui.ShortcutText(ui.Cmd, ui.KeyB), "编辑器插入加粗 (**文字**)"},
+					{ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyL), "编辑器插入待办事项 (- [ ] )"},
+					{ui.ShortcutText(ui.Cmd, ui.KeyE), "编辑器插入代码块"},
+					{ui.ShortcutText(ui.Cmd, ui.KeyJ), "编辑器插入标签 (#)"},
+					{ui.ShortcutText(ui.Cmd, ui.KeyP), "切换 Markdown 实时预览"},
+					{ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyF), "切换编辑器聚焦模式"},
+					{ui.ShortcutText(ui.Cmd, ui.Key1) + " / 2 / 3 / ,", "切换 时间线 / 日历 / 附件库 / 设置"},
+					{"双击笔记卡片", "直接进入行内编辑模式"},
+					{"Esc", "关闭图片预览 / 退出聚焦 / 取消编辑"},
+				}
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					for _, sc := range shortcuts {
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Padding(4, 0),
+						).Children(func() {
+							ui.Text(sc.desc).Style(s.FontSize(uiSize-1), s.TextColor(colorText))
+							ui.Text(sc.keys).Style(
+								s.FontSize(11),
+								s.FontWeight(s.Medium),
+								s.Padding(2, 8),
+								s.Radius(6),
+								s.Background(colorSubtleBg),
+								s.BorderWidth(1),
+								s.BorderColor(colorBorder),
+								s.TextColor(colorTextMuted),
+							)
+						})
+					}
+				})
+			})
+		})
+
 		// Local config file location & Reveal in Finder/Explorer
 		ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
 			cfgPath, _ := config.Path()
@@ -513,8 +564,7 @@ func renderShortcutsTab(state *AppState, keySig *ui.Signal[string]) {
 					}
 				})
 				ui.Button("刷新全部数据").Style(styleSecondaryButton, s.FontSize(12)).OnClick(func() {
-					state.VerifyAndRefresh()
-					state.Toast("正在重新同步...")
+					state.ManualRefresh()
 				})
 			})
 		})

@@ -109,11 +109,19 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 
 	menuBuilder := buildMemoMenu(state, m)
 
+	enterEditOnDoubleClick := func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks >= 2 && state.EditingMemoID.Peek() != m.Name {
+			state.EditingMemoID.Set(m.Name)
+			state.EditingDraft.Set(m.Content)
+		}
+	}
+
 	card := ui.Column().Style(
 		styleCard,
 		s.Hover(s.BorderColor(colorBorderHover)),
 	)
 	card.ContextMenu(menuBuilder)
+	card.OnPointer(enterEditOnDoubleClick)
 	card.Children(func() {
 		// Header: date label + pin/visibility indicators + ⋯ menu
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
@@ -157,7 +165,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 				})
 			})
 
-			moreBtn := ui.ButtonBase().Style(styleIconButton).Label("更多操作").Tooltip("更多操作").Children(func() {
+			moreBtn := ui.ButtonBase().Style(styleIconButton).Label("更多操作").Tooltip("更多操作（双击卡片可快速编辑）").Children(func() {
 				ui.Icon(iconMore).Style(s.Width(15), s.Height(15))
 			})
 			moreBtn.PopoverMenuButton(menuBuilder, ui.PopoverMenuButtonOptions{
@@ -175,12 +183,15 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 						Lines(3, 14).
 						OnSubmit(func() { state.SaveEdit(m) }).
 						Style(s.Width(s.Fill), s.FontSize(edSize))
-					ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Width(s.Fill)).Children(func() {
-						ui.Button("取消").Style(styleGhostButton, s.FontSize(float32(state.UIFontSize.Get()))).OnClick(func() {
-							state.EditingMemoID.Set("")
-						})
-						ui.Button("保存修改").Style(styleAccentButton, s.FontSize(float32(state.UIFontSize.Get()))).OnClick(func() {
-							state.SaveEdit(m)
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
+						ui.Text(ui.ShortcutText(ui.Cmd, ui.KeyEnter)+" 保存 · Esc 取消").Style(s.FontSize(11), s.TextColor(colorTextFaint))
+						ui.Row().Style(s.Gap(8)).Children(func() {
+							ui.Button("取消").Style(styleGhostButton, s.FontSize(float32(state.UIFontSize.Get()))).OnClick(func() {
+								state.EditingMemoID.Set("")
+							})
+							ui.Button("保存修改").Style(styleAccentButton, s.FontSize(float32(state.UIFontSize.Get()))).OnClick(func() {
+								state.SaveEdit(m)
+							})
 						})
 					})
 				})
@@ -197,7 +208,8 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 						state.ToggleTask(m, line, checked)
 					},
 				}
-				markdown.View(m.Content, &mdOpts)
+				mdEl := markdown.View(m.Content, &mdOpts)
+				mdEl.OnPointer(enterEditOnDoubleClick)
 			})
 		})
 
@@ -255,10 +267,13 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 	})
 }
 
-// renderImageTile binds ui.Image directly to a reactive function (zero DOM rebuild on image load)
-// and opens the native in-app Lightbox when clicked.
+// renderImageTile binds ui.Image to a dedicated per-URL bitmap signal (zero cross-tile invalidation
+// or LRU eviction reload loops) and opens the native in-app Lightbox when clicked.
 func renderImageTile(state *AppState, client *memos.Client, a memos.Attachment, tileStyle s.Attr, onClick func()) {
 	attURL := client.AttachmentURL(a)
+	sig := state.ThumbSignal(attURL)
+	state.EnsureThumbnail(attURL)
+
 	tile := ui.ButtonBase().Style(
 		tileStyle,
 		s.Radius(8),
@@ -270,10 +285,14 @@ func renderImageTile(state *AppState, client *memos.Client, a memos.Attachment, 
 		s.Justify(s.Center),
 		s.Hover(s.BorderColor(colorAccent)),
 	).Label(a.Filename).Tooltip("点击预览大图: " + a.Filename).OnClick(onClick)
+	tile.OnHover(func(hovering bool) {
+		if hovering && sig.Peek() == nil {
+			state.EnsureThumbnail(attURL)
+		}
+	})
 	tile.Children(func() {
 		ui.Image(func() ui.ImageSource {
-			_ = state.ImgVer.Get()
-			if bmp := state.AttachmentBitmap(attURL); bmp != nil {
+			if bmp := sig.Get(); bmp != nil {
 				return bmp
 			}
 			return iconImage

@@ -31,6 +31,11 @@ type Config struct {
 	EditorFontSize     int       `json:"editorFontSize"`
 	NoteFontSize       int       `json:"noteFontSize"`
 	PreserveLineBreaks *bool     `json:"preserveLineBreaks,omitempty"`
+	TimelineCols       int       `json:"timelineCols,omitempty"`
+	TimelineFullWidth  bool      `json:"timelineFullWidth,omitempty"`
+	SortBy             string    `json:"sortBy,omitempty"`
+	SortDesc           *bool     `json:"sortDesc,omitempty"`
+	ComposerPreview    bool      `json:"composerPreview,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -46,6 +51,11 @@ func Default() Config {
 		EditorFontSize:     14,
 		NoteFontSize:       14,
 		PreserveLineBreaks: boolPtr(true),
+		TimelineCols:       1,
+		TimelineFullWidth:  false,
+		SortBy:             "create_time",
+		SortDesc:           boolPtr(true),
+		ComposerPreview:    false,
 	}
 }
 
@@ -55,6 +65,14 @@ func (c Config) ShouldPreserveLineBreaks() bool {
 		return true
 	}
 	return *c.PreserveLineBreaks
+}
+
+// ShouldSortDesc returns whether memos sort newest-first (default true).
+func (c Config) ShouldSortDesc() bool {
+	if c.SortDesc == nil {
+		return true
+	}
+	return *c.SortDesc
 }
 
 func clampInt(v, minV, maxV, def int) int {
@@ -89,6 +107,13 @@ func (c *Config) NormalizeDefaults() {
 	c.NoteFontSize = clampInt(c.NoteFontSize, 12, 22, 14)
 	if c.PreserveLineBreaks == nil {
 		c.PreserveLineBreaks = boolPtr(true)
+	}
+	c.TimelineCols = clampInt(c.TimelineCols, 1, 3, 1)
+	if c.SortBy != "create_time" && c.SortBy != "update_time" {
+		c.SortBy = "create_time"
+	}
+	if c.SortDesc == nil {
+		c.SortDesc = boolPtr(true)
 	}
 }
 

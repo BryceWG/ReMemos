@@ -2,18 +2,66 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 	"rememos/internal/memos"
 )
 
-// RenderMainView builds the Memos 26.10+-faithful desktop shell with stacked in-app Lightbox overlay.
+// RenderMainView builds the Memos 26.10+-faithful desktop shell with stacked Focus Mode & Lightbox overlays
+// and full keyboard shortcut coverage.
 func RenderMainView(state *AppState, onPickFile func()) {
 	state.AttachContext(ui.Current())
+
+	// Window-level keyboard shortcuts (Cmd on macOS, Ctrl on Windows)
+	toggleSearch := func() {
+		next := !state.ShowSearch.Peek()
+		state.ShowSearch.Set(next)
+		if next {
+			state.PageMode.Set(PageTimeline)
+		}
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyK, toggleSearch)
+	ui.Shortcut(ui.Cmd, ui.KeyF, toggleSearch)
+	ui.Shortcut(ui.Cmd, ui.KeyR, func() { state.ManualRefresh() })
+	ui.Shortcut(ui.Cmd, ui.KeyB, func() { appendSnippetInline(state.ActiveEditorDraft(), "**加粗**") })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyL, func() { appendSnippet(state.ActiveEditorDraft(), "- [ ] ") })
+	ui.Shortcut(ui.Cmd, ui.KeyE, func() { appendSnippet(state.ActiveEditorDraft(), "```\n\n```") })
+	ui.Shortcut(ui.Cmd, ui.KeyJ, func() { appendSnippetInline(state.ActiveEditorDraft(), "#") })
+	ui.Shortcut(ui.Cmd, ui.KeyP, func() { state.ToggleComposerPreview() })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyF, func() { state.ComposerFocus.Set(!state.ComposerFocus.Peek()) })
+	ui.Shortcut(ui.Cmd, ui.Key1, func() { state.PageMode.Set(PageTimeline) })
+	ui.Shortcut(ui.Cmd, ui.Key2, func() { state.OpenCalendar() })
+	ui.Shortcut(ui.Cmd, ui.Key3, func() { state.OpenAttachments() })
+	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { state.OpenSettings(TabAccount) })
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		switch {
+		case state.LightboxOpen.Peek():
+			state.CloseLightbox()
+		case state.ComposerFocus.Peek():
+			state.ComposerFocus.Set(false)
+		case state.EditingMemoID.Peek() != "":
+			state.EditingMemoID.Set("")
+		case state.ShowSearch.Peek():
+			state.ShowSearch.Set(false)
+		}
+	})
+	ui.Shortcut(0, ui.KeyLeft, func() {
+		if state.LightboxOpen.Peek() {
+			state.StepLightbox(-1)
+		}
+	})
+	ui.Shortcut(0, ui.KeyRight, func() {
+		if state.LightboxOpen.Peek() {
+			state.StepLightbox(1)
+		}
+	})
+
 
 	ui.Box().Style(
 		s.Direction(s.Stacked),
@@ -44,6 +92,8 @@ func RenderMainView(state *AppState, onPickFile func()) {
 					switch state.PageMode.Get() {
 					case PageSettings:
 						RenderSettingsView(state)
+					case PageCalendar:
+						renderCalendarView(state)
 					case PageAttachments:
 						renderAttachmentsView(state)
 					default:
@@ -53,9 +103,127 @@ func RenderMainView(state *AppState, onPickFile func()) {
 			})
 		})
 
-		// Layer 2: In-app full-screen Image Lightbox overlay
+		// Layer 2: Floating Command-Palette Search Overlay (Cmd+K / Cmd+F)
+		ui.Show(func() bool { return state.ShowSearch.Get() }, func() {
+			renderSearchOverlay(state)
+		})
+
+		// Layer 3: Composer Focus Mode modal overlay (matching Memos Web focus editor)
+		ui.Show(func() bool { return state.ComposerFocus.Get() }, func() {
+			renderComposerFocusOverlay(state, onPickFile)
+		})
+
+		// Layer 4: In-app full-screen Image Lightbox overlay
 		ui.Show(func() bool { return state.LightboxOpen.Get() }, func() {
 			renderLightboxOverlay(state)
+		})
+	})
+}
+
+func renderComposerFocusOverlay(state *AppState, onPickFile func()) {
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(s.RGBA(20, 20, 19, 0.45)),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Padding(28, 36),
+	).Children(func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.MaxWidth(920),
+			s.Height(s.Fill),
+			s.MaxHeight(720),
+			s.Background(colorCard),
+			s.BorderWidth(1),
+			s.BorderColor(colorBorder),
+			s.Radius(14),
+			s.Padding(18, 22),
+			s.Gap(12),
+		).Children(func() {
+			// Header: "现在" + Preview toggle + Minimize/Exit focus button
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				previewOn := state.ComposerPreview.Get()
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text("现在").Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorTextMuted))
+						ui.Text("聚焦写作 · Esc 退出").Style(s.FontSize(11), s.TextColor(colorTextFaint))
+					})
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						pvStyle := styleGhostButton
+						if previewOn {
+							pvStyle = stylePillButton
+						}
+						ui.ButtonBase().Style(pvStyle, s.Gap(4), s.Padding(4, 9), s.Align(s.Center)).
+							Tooltip("切换实时 Markdown 预览 (" + ui.ShortcutText(ui.Cmd, ui.KeyP) + ")").
+							OnClick(func() { state.ToggleComposerPreview() }).
+							Children(func() {
+								ui.Icon(iconEye).Style(s.Width(13), s.Height(13))
+								ui.Text("预览").Style(s.FontSize(12))
+							})
+						ui.ButtonBase().Style(styleIconButton).Label("退出聚焦").Tooltip("退出聚焦模式 (Esc)").OnClick(func() {
+							state.ComposerFocus.Set(false)
+						}).Children(func() {
+							ui.Icon(iconMinimize).Style(s.Width(15), s.Height(15))
+						})
+					})
+				})
+			})
+
+			// Spacious editor body (with optional side-by-side Markdown preview)
+			ui.Dynamic(func() {
+				edSize := float32(state.EditorFontSize.Get())
+				noteSize := state.NoteFontSize.Get()
+				previewOn := state.ComposerPreview.Get()
+				preserve := state.PreserveBreaks.Get()
+
+				ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.Gap(16)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
+						ui.TextArea(state.Draft).
+							Placeholder("此刻的想法...").
+							Lines(12, 32).
+							OnSubmit(func() {
+								state.Publish(state.Draft.Peek(), false)
+								state.ComposerFocus.Set(false)
+							}).
+							Style(
+								s.Width(s.Fill),
+								s.Grow(1),
+								s.FontSize(edSize+1),
+								s.Background(colorCard),
+								s.BorderWidth(0),
+								s.Padding(2, 0),
+							)
+					})
+
+					if previewOn {
+						ui.Box().Style(s.Width(1), s.Height(s.Fill), s.Background(colorBorder))
+						ui.ScrollView().Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
+							ui.Dynamic(func() {
+								txt := strings.TrimSpace(state.Draft.Get())
+								ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(2, 4)).Children(func() {
+									ui.Text("Markdown 实时预览").Style(s.FontSize(11), s.TextColor(colorTextFaint))
+									if txt == "" {
+										ui.Text("在左侧输入内容即可实时预览标题、列表、待办与加粗斜体...").Style(s.FontSize(13), s.TextColor(colorTextFaint))
+										return
+									}
+									mdOpts := markdown.Options{
+										Theme:              buildMarkdownTheme(noteSize),
+										PreserveLineBreaks: preserve,
+										LoadImage:          state.LoadMarkdownImage,
+									}
+									markdown.View(txt, &mdOpts)
+								})
+							})
+						})
+					}
+				})
+			})
+
+			// Pending attachments & footer toolbar
+			renderComposerPendingAttachments(state)
+			renderComposerToolbar(state, onPickFile, true)
 		})
 	})
 }
@@ -130,7 +298,7 @@ func renderLightboxOverlay(state *AppState) {
 						s.Background(s.RGBA(255, 255, 255, 0.14)),
 						s.TextColor(s.Hex("#FFFFFF")),
 						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.26))),
-					).Label("关闭预览").Tooltip("关闭预览").OnClick(func() {
+					).Label("关闭预览").Tooltip("关闭预览 (Esc)").OnClick(func() {
 						state.CloseLightbox()
 					}).Children(func() {
 						ui.Icon(iconClose).Style(s.Width(16), s.Height(16))
@@ -148,7 +316,6 @@ func renderLightboxOverlay(state *AppState) {
 			s.Justify(s.SpaceBetween),
 			s.Gap(12),
 		).Children(func() {
-			// Previous image button
 			ui.Show(func() bool { return len(state.LightboxItems.Get()) > 1 }, func() {
 				ui.ButtonBase().Style(
 					s.Width(40),
@@ -166,7 +333,6 @@ func renderLightboxOverlay(state *AppState) {
 				})
 			})
 
-			// Clickable stage around image (click closes Lightbox)
 			ui.ButtonBase().Style(
 				s.Grow(1),
 				s.Height(s.Fill),
@@ -191,7 +357,6 @@ func renderLightboxOverlay(state *AppState) {
 				})
 			})
 
-			// Next image button
 			ui.Show(func() bool { return len(state.LightboxItems.Get()) > 1 }, func() {
 				ui.ButtonBase().Style(
 					s.Width(40),
@@ -213,6 +378,8 @@ func renderLightboxOverlay(state *AppState) {
 }
 
 func renderSidebar(state *AppState) {
+	tlPopoverOpen := ui.NewSignal(false)
+
 	ui.Column().Style(
 		s.Width(256),
 		s.Height(s.Fill),
@@ -228,10 +395,12 @@ func renderSidebar(state *AppState) {
 			ui.Box().DragWindow().Style(s.Width(s.Fill), s.Height(padTop))
 		})
 
-		// Top Bar: Direct 1-click [🏠 主页] + direct [↻ 刷新] + [📝 写笔记]
+		// Top Bar: Direct 1-click [🏠 主页] + [↻ 刷新/同步中] + [📝 写笔记]
 		ui.Dynamic(func() {
 			uiSize := float32(state.UIFontSize.Get())
-			loading := state.Loading.Get()
+			syncing := state.Syncing.Get()
+			lastSynced := state.LastSyncedAt.Get()
+
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(4, 14, 8, 14),
@@ -255,24 +424,36 @@ func renderSidebar(state *AppState) {
 				})
 
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					refreshTip := "立即同步云端笔记与标签"
-					refreshColor := colorTextMuted
-					if loading {
-						refreshTip = "正在同步..."
-						refreshColor = colorAccent
+					refreshTip := "同步云端笔记 (" + ui.ShortcutText(ui.Cmd, ui.KeyR) + ")"
+					if lastSynced != "" {
+						refreshTip = fmt.Sprintf("上次同步 %s · 点击刷新 (%s)", lastSynced, ui.ShortcutText(ui.Cmd, ui.KeyR))
+					}
+					refBg := colorCard
+					refColor := colorTextMuted
+					refBorder := colorBorder
+					if syncing {
+						refreshTip = "正在同步云端数据..."
+						refBg = colorTagBg
+						refColor = colorTagText
+						refBorder = colorTagBg
 					}
 					ui.ButtonBase().Style(
-						s.Padding(6),
+						s.Gap(4),
+						s.Padding(5, 7),
 						s.Radius(8),
-						s.Background(colorCard),
+						s.Align(s.Center),
+						s.Background(refBg),
 						s.BorderWidth(1),
-						s.BorderColor(colorBorder),
-						s.TextColor(refreshColor),
+						s.BorderColor(refBorder),
+						s.TextColor(refColor),
 						s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
 					).Label("刷新同步").Tooltip(refreshTip).OnClick(func() {
-						state.VerifyAndRefresh()
+						state.ManualRefresh()
 					}).Children(func() {
-						ui.Icon(iconRefresh).Style(s.Width(15), s.Height(15))
+						ui.Icon(iconRefresh).Style(s.Width(14), s.Height(14))
+						if syncing {
+							ui.Text("同步中").Style(s.FontSize(11), s.FontWeight(s.Medium))
+						}
 					})
 
 					ui.ButtonBase().Style(
@@ -283,9 +464,10 @@ func renderSidebar(state *AppState) {
 						s.BorderColor(colorBorder),
 						s.TextColor(colorTextMuted),
 						s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
-					).Label("写笔记").Tooltip("回到主页写笔记").OnClick(func() {
+					).Label("写笔记").Tooltip("打开聚焦写作 (" + ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyF) + ")").OnClick(func() {
 						state.PageMode.Set(PageTimeline)
 						state.FocusedMemoID.Set("")
+						state.ComposerFocus.Set(true)
 					}).Children(func() {
 						ui.Icon(iconEdit).Style(s.Width(15), s.Height(15))
 					})
@@ -293,27 +475,14 @@ func renderSidebar(state *AppState) {
 			})
 		})
 
-		// Second Tool Strip: [|\\\ 时间线 ⌄] + 📅 ☑ 📎 🔍
+		// Second Tool Strip matching Memos Web:
+		// Timeline active: [|\ 时间线 ⌄] (layout/sort popover)  📅  ☑  📎  🔍
+		// Calendar active: |\  [📅 日历]  ☑  📎  🔍
 		ui.Dynamic(func() {
 			uiSize := float32(state.UIFontSize.Get())
-			activeView := state.ActiveView.Get()
 			pageMode := state.PageMode.Get()
+			activeView := state.ActiveView.Get()
 			showSearch := state.ShowSearch.Get()
-
-			viewTitle := "时间线"
-			switch activeView {
-			case ViewTasks:
-				viewTitle = "待办"
-			case ViewAttachments:
-				viewTitle = "含附件"
-			case ViewPinned:
-				viewTitle = "已置顶"
-			case ViewArchived:
-				viewTitle = "归档"
-			}
-			if pageMode == PageAttachments {
-				viewTitle = "附件库"
-			}
 
 			ui.Row().Style(
 				s.Width(s.Fill),
@@ -322,47 +491,59 @@ func renderSidebar(state *AppState) {
 				s.Justify(s.SpaceBetween),
 				s.Gap(4),
 			).Children(func() {
-				viewMenu := func(menu *ui.Menu) {
-					menu.Item("全部时间线").OnClick(func() { state.SelectView(ViewAll) })
-					menu.Item("未完成待办").OnClick(func() { state.SelectView(ViewTasks) })
-					menu.Item("含附件笔记").OnClick(func() { state.SelectView(ViewAttachments) })
-					menu.Item("已置顶").OnClick(func() { state.SelectView(ViewPinned) })
-					menu.Separator()
-					menu.Item("已归档").OnClick(func() { state.SelectView(ViewArchived) })
-				}
-				tlBtn := ui.ButtonBase().Style(
-					s.Gap(5),
-					s.Padding(5, 9),
-					s.Radius(8),
-					s.Align(s.Center),
-					s.Justify(s.Start),
-					s.Background(colorSubtleBg),
-					s.TextColor(colorText),
-					s.Hover(s.Background(colorSubtleHover)),
-				).Children(func() {
-					ui.Icon(iconTimeline).Style(s.Width(14), s.Height(14), s.TextColor(colorTextMuted))
-					ui.Text(viewTitle).Style(s.FontSize(uiSize), s.FontWeight(s.Medium))
-					ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(colorTextMuted))
-				})
-				tlBtn.PopoverMenuButton(viewMenu, ui.PopoverMenuButtonOptions{
-					Placement: ui.Placement{Align: s.Start},
-				})
-
-				ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
-					// Calendar today button
-					calBtnStyle := styleIconButton
-					if state.SelectedDate.Get() != "" {
-						calBtnStyle = s.Of(styleIconButton, s.Background(colorTagBg), s.TextColor(colorTagText))
+				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+					// Timeline button (expands with ⌄ Display Settings popover when on Timeline)
+					if pageMode == PageTimeline {
+						tlBtn := ui.ButtonBase().Style(
+							s.Gap(5),
+							s.Padding(5, 9),
+							s.Radius(8),
+							s.Align(s.Center),
+							s.Justify(s.Start),
+							s.Background(colorSubtleBg),
+							s.TextColor(colorText),
+							s.Hover(s.Background(colorSubtleHover)),
+						).Tooltip("时间线显示与排序设置").OnClick(func() {
+							tlPopoverOpen.Set(!tlPopoverOpen.Peek())
+						}).Children(func() {
+							ui.Icon(iconTimeline).Style(s.Width(14), s.Height(14), s.TextColor(colorTextMuted))
+							ui.Text("时间线").Style(s.FontSize(uiSize), s.FontWeight(s.Medium))
+							ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(colorTextMuted))
+						})
+						ui.Popover(tlBtn, tlPopoverOpen, func(panel ui.Element) {
+							renderTimelineDisplayPopover(state, tlPopoverOpen)
+						}, ui.Placement{Align: s.Start})
+					} else {
+						ui.ButtonBase().Style(styleIconButton).Label("时间线").Tooltip("切换到时间线").OnClick(func() {
+							state.PageMode.Set(PageTimeline)
+						}).Children(func() {
+							ui.Icon(iconTimeline).Style(s.Width(15), s.Height(15))
+						})
 					}
-					ui.ButtonBase().Style(calBtnStyle).Label("回到本月").Tooltip("回到本月 / 清除日期筛选").OnClick(func() {
-						state.JumpToToday()
-						if state.SelectedDate.Peek() != "" {
-							state.SelectedDate.Set("")
-							state.ApplyLocalFilter()
-						}
-					}).Children(func() {
-						ui.Icon(iconCalendar).Style(s.Width(15), s.Height(15))
-					})
+
+					// Calendar button (expands into [📅 日历] pill when on Calendar page)
+					if pageMode == PageCalendar {
+						ui.ButtonBase().Style(
+							s.Gap(5),
+							s.Padding(5, 9),
+							s.Radius(8),
+							s.Align(s.Center),
+							s.Background(colorSubtleBg),
+							s.TextColor(colorText),
+							s.Hover(s.Background(colorSubtleHover)),
+						).Label("日历").Tooltip("点击回到时间线").OnClick(func() {
+							state.PageMode.Set(PageTimeline)
+						}).Children(func() {
+							ui.Icon(iconCalendar).Style(s.Width(14), s.Height(14), s.TextColor(colorText))
+							ui.Text("日历").Style(s.FontSize(uiSize), s.FontWeight(s.Medium))
+						})
+					} else {
+						ui.ButtonBase().Style(styleIconButton).Label("日历视图").Tooltip("月历视图 (" + ui.ShortcutText(ui.Cmd, ui.Key2) + ")").OnClick(func() {
+							state.OpenCalendar()
+						}).Children(func() {
+							ui.Icon(iconCalendar).Style(s.Width(15), s.Height(15))
+						})
+					}
 
 					// Unfinished tasks quick button
 					taskStyle := styleIconButton
@@ -384,7 +565,7 @@ func renderSidebar(state *AppState) {
 					if pageMode == PageAttachments {
 						attStyle = s.Of(styleIconButton, s.Background(colorTagBg), s.TextColor(colorTagText))
 					}
-					ui.ButtonBase().Style(attStyle).Label("附件库").Tooltip("附件库").OnClick(func() {
+					ui.ButtonBase().Style(attStyle).Label("附件库").Tooltip("附件库 (" + ui.ShortcutText(ui.Cmd, ui.Key3) + ")").OnClick(func() {
 						if state.PageMode.Peek() == PageAttachments {
 							state.PageMode.Set(PageTimeline)
 						} else {
@@ -393,21 +574,21 @@ func renderSidebar(state *AppState) {
 					}).Children(func() {
 						ui.Icon(iconPaperclip).Style(s.Width(15), s.Height(15))
 					})
+				})
 
-					// Search toggle button
-					searchStyle := styleIconButton
-					if showSearch {
-						searchStyle = s.Of(styleIconButton, s.Background(colorTagBg), s.TextColor(colorTagText))
+				// Search toggle button
+				searchStyle := styleIconButton
+				if showSearch {
+					searchStyle = s.Of(styleIconButton, s.Background(colorTagBg), s.TextColor(colorTagText))
+				}
+				ui.ButtonBase().Style(searchStyle).Label("搜索笔记").Tooltip("搜索笔记 (" + ui.ShortcutText(ui.Cmd, ui.KeyK) + ")").OnClick(func() {
+					next := !state.ShowSearch.Peek()
+					state.ShowSearch.Set(next)
+					if next {
+						state.PageMode.Set(PageTimeline)
 					}
-					ui.ButtonBase().Style(searchStyle).Label("搜索笔记").Tooltip("搜索笔记").OnClick(func() {
-						next := !state.ShowSearch.Peek()
-						state.ShowSearch.Set(next)
-						if next {
-							state.PageMode.Set(PageTimeline)
-						}
-					}).Children(func() {
-						ui.Icon(iconSearch).Style(s.Width(15), s.Height(15))
-					})
+				}).Children(func() {
+					ui.Icon(iconSearch).Style(s.Width(15), s.Height(15))
 				})
 			})
 		})
@@ -415,21 +596,24 @@ func renderSidebar(state *AppState) {
 		// Subtle divider below tool strip
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
 
-		// Scrollable sidebar body: Month Calendar + Views + Multi-Level Tag Tree
+		// Scrollable sidebar body: Mini Month Calendar (hidden on Calendar page) + Views + Multi-Level Tag Tree
 		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 12, 16, 12), s.Gap(16)).Children(func() {
-				renderMonthCalendar(state)
+				ui.Show(func() bool { return state.PageMode.Get() != PageCalendar }, func() {
+					renderMonthCalendar(state)
+				})
 				renderViewsSection(state)
 				renderTagTreeSection(state)
 			})
 		})
 
-		// Bottom User Bar (avatar + username + offline pill if offline + ⋯)
+		// Bottom User Bar (avatar + username + sync status + ⋯)
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
 		ui.Dynamic(func() {
 			uiSize := float32(state.UIFontSize.Get())
 			u := state.User.Get()
 			offline := state.OfflineMode.Get()
+			lastSynced := state.LastSyncedAt.Get()
 			display := "未连接"
 			initial := "M"
 			if u != nil {
@@ -445,11 +629,12 @@ func renderSidebar(state *AppState) {
 			}
 
 			userMenu := func(menu *ui.Menu) {
-				menu.Item("从云端重新同步").OnClick(func() { state.VerifyAndRefresh() })
+				menu.Item("立即同步云端数据").OnClick(func() { state.ManualRefresh() })
 				menu.Item("切换浅色 / 深色").OnClick(func() { state.ToggleTheme() })
 				menu.Separator()
 				menu.Item("外观与字号设置").OnClick(func() { state.OpenSettings(TabAppearance) })
-				menu.Item("账号与偏好设置").OnClick(func() { state.OpenSettings(TabAccount) })
+				menu.Item("快捷键与桌面设置").OnClick(func() { state.OpenSettings(TabShortcuts) })
+				menu.Item("账号与连接设置").OnClick(func() { state.OpenSettings(TabAccount) })
 				if srv := state.Config.Peek().ServerURL; srv != "" {
 					menu.Separator()
 					menu.Item("打开网页端 Memos").OnClick(func() {
@@ -485,16 +670,14 @@ func renderSidebar(state *AppState) {
 					).Children(func() {
 						ui.Text(initial).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(colorTagText))
 					})
-					ui.Text(display).Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorText), s.MaxLines(1))
-					if offline {
-						ui.Text("离线").Style(
-							s.FontSize(10),
-							s.Padding(1, 5),
-							s.Radius(999),
-							s.Background(colorSubtleBg),
-							s.TextColor(colorTextMuted),
-						)
-					}
+					ui.Column().Style(s.Gap(1)).Children(func() {
+						ui.Text(display).Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorText), s.MaxLines(1))
+						if offline {
+							ui.Text("离线缓存").Style(s.FontSize(10), s.TextColor(colorTextFaint))
+						} else if lastSynced != "" {
+							ui.Text("已同步 " + lastSynced).Style(s.FontSize(10), s.TextColor(colorTextFaint))
+						}
+					})
 				})
 
 				moreBtn := ui.ButtonBase().Style(styleIconButton).Label("账号与设置").Tooltip("账号与设置").Children(func() {
@@ -508,7 +691,126 @@ func renderSidebar(state *AppState) {
 	})
 }
 
-// renderMonthCalendar renders a 7-column interactive month calendar filtering local memos instantaneously.
+// renderTimelineDisplayPopover matches Memos Web's Timeline display settings popover:
+// column layout (列表 / 2列 / 3列), 全宽显示 toggle, 排序字段 (创建时间/更新时间), 排序方式 (最新优先/最早优先).
+func renderTimelineDisplayPopover(state *AppState, open *ui.Signal[bool]) {
+	ui.Dynamic(func() {
+		uiSize := float32(state.UIFontSize.Get())
+		btnSize := uiSize - 1
+		if btnSize < 11 {
+			btnSize = 11
+		}
+		cols := state.TimelineCols.Get()
+		sortBy := state.SortBy.Get()
+		sortDesc := state.SortDesc.Get()
+
+		ui.Column().Style(
+			s.Width(284),
+			s.Padding(12),
+			s.Gap(12),
+			s.Background(colorCard),
+			s.Radius(12),
+		).Children(func() {
+			// Segmented column selector: 列表 / 2列 / 3列
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(3),
+				s.Gap(4),
+				s.Radius(9),
+				s.Background(colorSubtleBg),
+			).Children(func() {
+				colOpts := []struct {
+					n     int
+					label string
+				}{
+					{1, "列表"},
+					{2, "2 列"},
+					{3, "3 列"},
+				}
+				for _, opt := range colOpts {
+					o := opt
+					active := cols == o.n
+					bg := s.Hex("#00000000")
+					fg := colorTextMuted
+					if active {
+						bg = colorCard
+						fg = colorText
+					}
+					attrs := []s.Attr{
+						s.Grow(1),
+						s.Padding(6, 8),
+						s.Radius(7),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(bg),
+						s.TextColor(fg),
+						s.Hover(s.TextColor(colorText)),
+					}
+					if active {
+						attrs = append(attrs, s.BorderWidth(1), s.BorderColor(colorBorder))
+					}
+					ui.ButtonBase().Style(attrs...).OnClick(func() {
+						state.SetTimelineCols(o.n)
+					}).Children(func() {
+						ui.Text(o.label).Style(s.FontSize(btnSize), s.FontWeight(s.Medium))
+					})
+				}
+			})
+
+			// 全宽显示 theme-aligned toggle row (monochrome warm-stone pill matching Memos Web)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text("全宽显示").Style(s.FontSize(uiSize), s.TextColor(colorText))
+				renderThemeSwitch(state.TimelineFullWidth, "全宽显示", func(next bool) {
+					state.SetTimelineFullWidth(next)
+				})
+			})
+
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+			// 排序字段: 创建时间 / 更新时间
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text("排序").Style(s.FontSize(uiSize), s.TextColor(colorText))
+				ui.Row().Style(s.Gap(4)).Children(func() {
+					cStyle := styleSecondaryButton
+					uStyle := styleSecondaryButton
+					if sortBy == "update_time" {
+						uStyle = styleAccentButton
+					} else {
+						cStyle = styleAccentButton
+					}
+					ui.Button("创建时间").Style(cStyle, s.FontSize(btnSize), s.Padding(4, 9)).OnClick(func() {
+						state.SetSortBy("create_time")
+					})
+					ui.Button("更新时间").Style(uStyle, s.FontSize(btnSize), s.Padding(4, 9)).OnClick(func() {
+						state.SetSortBy("update_time")
+					})
+				})
+			})
+
+			// 排序方式: 最新优先 / 最早优先
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text("排序方式").Style(s.FontSize(uiSize), s.TextColor(colorText))
+				ui.Row().Style(s.Gap(4)).Children(func() {
+					nStyle := styleSecondaryButton
+					oStyle := styleSecondaryButton
+					if sortDesc {
+						nStyle = styleAccentButton
+					} else {
+						oStyle = styleAccentButton
+					}
+					ui.Button("最新优先").Style(nStyle, s.FontSize(btnSize), s.Padding(4, 9)).OnClick(func() {
+						state.SetSortDesc(true)
+					})
+					ui.Button("最早优先").Style(oStyle, s.FontSize(btnSize), s.Padding(4, 9)).OnClick(func() {
+						state.SetSortDesc(false)
+					})
+				})
+			})
+		})
+	})
+}
+
+// renderMonthCalendar renders the compact 7-column sidebar month calendar filtering local memos instantaneously.
 func renderMonthCalendar(state *AppState) {
 	ui.Dynamic(func() {
 		year := state.CalYear.Get()
@@ -521,19 +823,18 @@ func renderMonthCalendar(state *AppState) {
 		todayKey := now.Format("2006-01-02")
 
 		firstOfMonth := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.Local)
-		startWeekday := int(firstOfMonth.Weekday()) // 0 = Sunday
+		startWeekday := int(firstOfMonth.Weekday())
 		gridStart := firstOfMonth.AddDate(0, 0, -startWeekday)
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 2)).Children(func() {
-			// Month title + < > controls
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				ui.ButtonBase().Style(
 					s.Padding(2, 4),
 					s.Radius(6),
 					s.Background(s.Hex("#00000000")),
 					s.Hover(s.Background(colorSubtleHover)),
-				).Tooltip("点击回到本月").OnClick(func() {
-					state.JumpToToday()
+				).Tooltip("点击打开完整月历视图").OnClick(func() {
+					state.OpenCalendar()
 				}).Children(func() {
 					ui.Text(fmt.Sprintf("%d年%d月", year, month)).Style(
 						s.FontSize(uiSize),
@@ -556,7 +857,6 @@ func renderMonthCalendar(state *AppState) {
 				})
 			})
 
-			// Weekday headers: 日 一 二 三 四 五 六
 			weekdays := []string{"日", "一", "二", "三", "四", "五", "六"}
 			ui.Row().Style(s.Width(s.Fill)).Children(func() {
 				for _, wd := range weekdays {
@@ -566,7 +866,6 @@ func renderMonthCalendar(state *AppState) {
 				}
 			})
 
-			// 6 weeks x 7 days
 			for week := 0; week < 6; week++ {
 				if week == 5 {
 					rowFirst := gridStart.AddDate(0, 0, week*7)
@@ -667,7 +966,6 @@ func renderViewsSection(state *AppState) {
 					bg = colorActiveNavBg
 					fg = colorText
 				}
-				// Explicitly Justify(s.Start) to override ButtonBase's default Center alignment.
 				ui.ButtonBase().Style(
 					s.Width(s.Fill),
 					s.Padding(6, 8),
@@ -721,7 +1019,7 @@ func renderTagTreeSection(state *AppState) {
 					state.CollapsedTags.Set(all)
 				})
 				menu.Separator()
-				menu.Item("从云端重新同步").OnClick(func() { state.LoadStats() })
+				menu.Item("立即同步标签").OnClick(func() { state.ManualRefresh() })
 			}
 
 			ui.Row().Style(s.Width(s.Fill), s.Padding(0, 6, 4, 6), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
@@ -825,46 +1123,360 @@ func renderTagTreeNode(state *AppState, node *memos.TagNode, depth int, uiSize f
 	}
 }
 
-func renderTimelineView(state *AppState, onPickFile func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// Collapsible top search bar (instant local filtering)
-		ui.Show(func() bool {
-			return state.ShowSearch.Get() || strings.TrimSpace(state.SearchQuery.Get()) != ""
-		}, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Background(colorCanvas)).Children(func() {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(12, 24),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.MaxWidth(680), s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.SearchField(state.SearchQuery).
-							Placeholder("本地极速搜索笔记内容或标签...").
-							OnSubmit(func() { state.ApplyLocalFilter() }).
-							Style(s.Grow(1))
-						ui.Button("搜索").Style(styleSecondaryButton, s.FontSize(12)).OnClick(func() {
-							state.ApplyLocalFilter()
-						})
-						ui.ButtonBase().Style(styleIconButton).Label("关闭搜索").OnClick(func() {
-							state.ShowSearch.Set(false)
-							if state.SearchQuery.Peek() != "" {
-								state.SearchQuery.Set("")
-								state.ApplyLocalFilter()
-							}
-						}).Children(func() {
-							ui.Icon(iconClose).Style(s.Width(14), s.Height(14))
-						})
+// renderThemeSwitch draws a theme-aligned pill switch matching Memos Web (no bright-blue accent).
+func renderThemeSwitch(on *ui.Signal[bool], label string, onChange func(bool)) {
+	ui.Dynamic(func() {
+		checked := on.Get()
+		trackBg := colorSubtleBg
+		trackBorder := colorBorder
+		thumbBg := colorTextMuted
+		justify := s.Start
+		if checked {
+			trackBg = colorText
+			trackBorder = colorText
+			thumbBg = colorCard
+			justify = s.End
+		}
+		ui.ButtonBase().Style(
+			s.Width(40),
+			s.Height(22),
+			s.Padding(2),
+			s.Radius(999),
+			s.Align(s.Center),
+			s.Justify(justify),
+			s.Background(trackBg),
+			s.BorderWidth(1),
+			s.BorderColor(trackBorder),
+		).Label(label).Role(ui.RoleSwitch).Checked(checked).OnClick(func() {
+			next := !on.Peek()
+			if onChange != nil {
+				onChange(next)
+			} else {
+				on.Set(next)
+			}
+		}).Children(func() {
+			ui.Box().Style(
+				s.Width(16),
+				s.Height(16),
+				s.Radius(999),
+				s.Background(thumbBg),
+			)
+		})
+	})
+}
+
+// renderSearchOverlay displays a centered floating command-palette search modal matching Focus Mode.
+func renderSearchOverlay(state *AppState) {
+	ui.Box().Style(
+		s.Direction(s.Stacked),
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+	).Children(func() {
+		// Dimmed clickable backdrop to dismiss the floating search modal
+		ui.ButtonBase().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Radius(0),
+			s.Background(s.RGBA(20, 20, 19, 0.42)),
+		).Label("关闭搜索").OnClick(func() {
+			state.ShowSearch.Set(false)
+		})
+
+		// Vertically & horizontally centered command palette (matching Focus Mode overlay)
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(28, 36),
+		).Children(func() {
+			renderSearchPanelCard(state)
+		})
+	})
+}
+
+func renderSearchPanelCard(state *AppState) {
+	card := ui.Column().Style(
+		styleCard,
+		s.Width(s.Fill),
+		s.MaxWidth(680),
+		s.Padding(18, 20),
+		s.Radius(14),
+		s.Gap(12),
+	)
+	// Absorb pointer events inside the modal card so clicking empty card padding never dismisses it.
+	card.OnPointer(func(ui.PointerEvent) {})
+	card.Children(func() {
+		// Search input row (rebuilds ONLY when UIFontSize changes, preserving typing focus)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Icon(iconSearch).Style(s.Width(18), s.Height(18), s.TextColor(colorTextMuted))
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				ui.TextInput(state.SearchQuery).
+					Placeholder("搜索关键词或输入 #标签（例如 #日记/学习 笔记）...").
+					OnChange(func() { state.ApplyLocalFilter() }).
+					OnSubmit(func() {
+						state.ApplyLocalFilter()
+						state.ShowSearch.Set(false)
+					}).
+					Style(
+						s.Grow(1),
+						s.FontSize(uiSize+2),
+						s.Background(colorCard),
+						s.BorderWidth(0),
+						s.Padding(4, 2),
+					)
+			})
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				metaSize := uiSize - 1
+				if metaSize < 11 {
+					metaSize = 11
+				}
+				matched := state.TotalMatched.Get()
+				q := strings.TrimSpace(state.SearchQuery.Get())
+				if q != "" {
+					ui.Text(fmt.Sprintf("%d 条匹配", matched)).Style(
+						s.FontSize(metaSize),
+						s.Padding(3, 9),
+						s.Radius(999),
+						s.Background(colorTagBg),
+						s.TextColor(colorTagText),
+					)
+					ui.Button("清空").Style(styleGhostButton, s.FontSize(metaSize), s.Padding(3, 7)).OnClick(func() {
+						state.SearchQuery.Set("")
+						state.ApplyLocalFilter()
 					})
-				})
-				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+				}
+			})
+			ui.ButtonBase().Style(styleIconButton, s.Padding(5)).Label("关闭搜索").Tooltip("关闭悬浮搜索 (Esc)").OnClick(func() {
+				state.ShowSearch.Set(false)
+			}).Children(func() {
+				ui.Icon(iconClose).Style(s.Width(15), s.Height(15))
 			})
 		})
 
-		// Scrollable centered editorial feed
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+		// Reactive filters (范围 + 标签) + live scrollable results + footer hints, all following global UIFontSize
+		ui.Dynamic(func() {
+			uiSize := float32(state.UIFontSize.Get())
+			metaSize := uiSize - 1
+			if metaSize < 11 {
+				metaSize = 11
+			}
+			smallSize := uiSize - 2
+			if smallSize < 10 {
+				smallSize = 10
+			}
+			activeView := state.ActiveView.Get()
+			query := strings.TrimSpace(state.SearchQuery.Get())
+			allTags := state.AllTagCounts.Get()
+			matchedItems := state.Memos.Get()
+			totalMatched := state.TotalMatched.Get()
+
+			// Quick scope pills
+			scopes := []struct {
+				v     ViewFilter
+				label string
+			}{
+				{ViewAll, "全部"},
+				{ViewTasks, "未完成待办"},
+				{ViewAttachments, "含附件"},
+				{ViewPinned, "已置顶"},
+				{ViewArchived, "已归档"},
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text("范围").Style(s.FontSize(metaSize), s.FontWeight(s.Medium), s.TextColor(colorTextFaint))
+				for _, sc := range scopes {
+					item := sc
+					st := styleGhostButton
+					if activeView == item.v {
+						st = stylePillButton
+					}
+					ui.Button(item.label).Style(st, s.FontSize(metaSize), s.Padding(4, 10)).OnClick(func() {
+						state.ActiveView.Set(item.v)
+						state.ApplyLocalFilter()
+					})
+				}
+			})
+
+			// Dynamic tag chips filtered by current #token or top tags by count
+			if len(allTags) > 0 {
+				tagFilter := ""
+				for _, tok := range strings.Fields(strings.ToLower(query)) {
+					if strings.HasPrefix(tok, "#") {
+						tagFilter = strings.TrimPrefix(tok, "#")
+					}
+				}
+				type tagItem struct {
+					name  string
+					count int
+				}
+				var candidates []tagItem
+				for k, c := range allTags {
+					if tagFilter == "" || strings.Contains(strings.ToLower(k), tagFilter) {
+						candidates = append(candidates, tagItem{name: k, count: c})
+					}
+				}
+				sort.Slice(candidates, func(i, j int) bool {
+					if candidates[i].count != candidates[j].count {
+						return candidates[i].count > candidates[j].count
+					}
+					return candidates[i].name < candidates[j].name
+				})
+				if len(candidates) > 10 {
+					candidates = candidates[:10]
+				}
+				if len(candidates) > 0 {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text("标签").Style(s.FontSize(metaSize), s.FontWeight(s.Medium), s.TextColor(colorTextFaint))
+						for _, cand := range candidates {
+							tName := cand.name
+							ui.Button(fmt.Sprintf("#%s · %d", tName, cand.count)).
+								Style(stylePillButton, s.FontSize(metaSize), s.Padding(3, 9)).
+								OnClick(func() {
+									insertSearchTag(state.SearchQuery, tName)
+									state.ApplyLocalFilter()
+								})
+						}
+					})
+				}
+			}
+
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+			// Results header + bounded scrollable preview list
+			sectionLabel := "最近笔记"
+			if query != "" || activeView != ViewAll {
+				sectionLabel = fmt.Sprintf("匹配结果 (%d)", totalMatched)
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(sectionLabel).Style(s.FontSize(metaSize), s.FontWeight(s.Medium), s.TextColor(colorTextMuted))
+				if totalMatched > 8 {
+					ui.Button(fmt.Sprintf("在时间线查看全部 %d 条", totalMatched)).
+						Style(styleGhostButton, s.FontSize(metaSize), s.Padding(2, 8)).
+						OnClick(func() {
+							state.ApplyLocalFilter()
+							state.ShowSearch.Set(false)
+						})
+				}
+			})
+
+			if len(matchedItems) == 0 {
+				ui.Box().Style(s.Width(s.Fill), s.Padding(22, 0), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Text("没有找到匹配的笔记").Style(s.FontSize(uiSize), s.TextColor(colorTextFaint))
+				})
+			} else {
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						limit := len(matchedItems)
+						if limit > 8 {
+							limit = 8
+						}
+						for i := 0; i < limit; i++ {
+							m := matchedItems[i]
+							mName := m.Name
+							snippet := calendarSnippet(m)
+							dateStr := memos.FormatMemoDate(m.Timestamp(), time.Now())
+							tags := memos.ExtractTags(m)
+							ui.ButtonBase().Style(
+								s.Width(s.Fill),
+								s.Padding(9, 12),
+								s.Radius(9),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+								s.Gap(10),
+								s.Background(s.Hex("#00000000")),
+								s.Hover(s.Background(colorSubtleHover)),
+							).OnClick(func() {
+								state.ShowSearch.Set(false)
+								state.OpenMemoByID(mName)
+							}).Children(func() {
+								ui.Text(snippet).Style(s.Grow(1), s.FontSize(uiSize), s.TextColor(colorText), s.MaxLines(1))
+								ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+									if len(tags) > 0 {
+										ui.Text("#"+tags[0]).Style(
+											s.FontSize(smallSize),
+											s.Padding(2, 7),
+											s.Radius(999),
+											s.Background(colorTagBg),
+											s.TextColor(colorTagText),
+										)
+									}
+									ui.Text(dateStr).Style(s.FontSize(metaSize), s.TextColor(colorTextFaint))
+								})
+							})
+						}
+					})
+				})
+			}
+
+			// Footer keyboard hints bar
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text("↵ 应用筛选到时间线 · 点击结果直达笔记").Style(s.FontSize(metaSize), s.TextColor(colorTextFaint))
+				ui.Text("Esc 关闭").Style(s.FontSize(metaSize), s.TextColor(colorTextFaint))
+			})
+		})
+	})
+}
+
+func insertSearchTag(qSig *ui.Signal[string], tag string) {
+	cur := strings.TrimSpace(qSig.Peek())
+	token := "#" + tag
+	if cur == "" {
+		qSig.Set(token + " ")
+		return
+	}
+	parts := strings.Fields(cur)
+	// Replace trailing partial #token if user was typing a tag
+	if len(parts) > 0 && strings.HasPrefix(parts[len(parts)-1], "#") {
+		parts[len(parts)-1] = token
+		qSig.Set(strings.Join(parts, " ") + " ")
+		return
+	}
+	for _, p := range parts {
+		if strings.EqualFold(p, token) {
+			return
+		}
+	}
+	qSig.Set(cur + " " + token + " ")
+}
+
+func renderTimelineView(state *AppState, onPickFile func()) {
+	feedScroll := ui.NewScrollState()
+	var lastAutoLoad time.Time
+
+	ui.ScrollView().
+		TrackScroll(feedScroll).
+		OnScroll(func(ev ui.ScrollEvent) bool {
+			if ev.DY > 0 && time.Since(lastAutoLoad) > 220*time.Millisecond {
+				maxY := feedScroll.MaxY()
+				if maxY > 0 && feedScroll.Y() >= maxY-160 && len(state.Memos.Peek()) < state.TotalMatched.Peek() {
+					lastAutoLoad = time.Now()
+					state.ShowMoreLocal()
+				}
+			}
+			return false
+		}).
+		Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Dynamic(func() {
+			fullWidth := state.TimelineFullWidth.Get()
+			cols := state.TimelineCols.Get()
+			if cols < 1 {
+				cols = 1
+			}
+			if cols > 3 {
+				cols = 3
+			}
+			maxW := float32(680)
+			if fullWidth || cols > 1 {
+				maxW = 1400
+			}
+
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(20, 24, 36, 24)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(680), s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(maxW), s.Gap(12)).Children(func() {
 					// Offline notice bar
 					ui.Show(func() bool { return state.OfflineMode.Get() }, func() {
 						ui.Row().Style(
@@ -879,7 +1491,7 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 						).Children(func() {
 							ui.Text("离线模式 · 当前正在浏览本地缓存数据").Style(s.FontSize(12), s.TextColor(colorTextMuted))
 							ui.Button("重新连接").Style(styleGhostButton, s.FontSize(12)).OnClick(func() {
-								state.VerifyAndRefresh()
+								state.ManualRefresh()
 							})
 						})
 					})
@@ -917,7 +1529,7 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 						})
 					})
 
-					// Memo cards list (paginated to keep DOM & RAM light)
+					// Memo cards list (1-column list or 2/3-column masonry grid)
 					ui.Dynamic(func() {
 						items := state.Memos.Get()
 						loading := state.Loading.Get()
@@ -947,9 +1559,28 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 							return
 						}
 
-						ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-							for _, m := range items {
-								renderMemoCard(state, m)
+						if cols == 1 {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+								for _, m := range items {
+									renderMemoCard(state, m)
+								}
+							})
+							return
+						}
+
+						// Multi-column masonry distribution (2 or 3 columns)
+						buckets := make([][]memos.Memo, cols)
+						for i, m := range items {
+							buckets[i%cols] = append(buckets[i%cols], m)
+						}
+						ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
+							for c := 0; c < cols; c++ {
+								colItems := buckets[c]
+								ui.Column().Style(s.Grow(1), s.Gap(12)).Children(func() {
+									for _, m := range colItems {
+										renderMemoCard(state, m)
+									}
+								})
 							}
 						})
 					})
@@ -962,8 +1593,8 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 							return
 						}
 						ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(8, 0)).Children(func() {
-							ui.Button(fmt.Sprintf("显示更多笔记 (%d / %d)", shown, total)).
-								Style(styleSecondaryButton, s.FontSize(float32(state.UIFontSize.Get()))).
+							ui.Button(fmt.Sprintf("继续滚动自动加载 · 点击展开更多 (%d / %d)", shown, total)).
+								Style(styleGhostButton, s.FontSize(float32(state.UIFontSize.Get()-1)), s.TextColor(colorTextMuted)).
 								OnClick(func() { state.ShowMoreLocal() })
 						})
 					})
@@ -1040,147 +1671,223 @@ func renderActiveFiltersBar(state *AppState) {
 
 func renderComposer(state *AppState, onPickFile func()) {
 	ui.Column().Style(styleComposerCard).Children(func() {
-		ui.Dynamic(func() {
-			edSize := float32(state.EditorFontSize.Get())
-			ui.TextArea(state.Draft).
-				Placeholder("此刻的想法...").
-				Lines(2, 12).
-				OnSubmit(func() { state.Publish(state.Draft.Peek(), false) }).
-				Style(
-					s.Width(s.Fill),
-					s.FontSize(edSize),
-					s.Background(colorCard),
-					s.BorderWidth(0),
-					s.Padding(2, 0),
-				)
-		})
-
-		ui.Show(func() bool { return len(state.PendingAttachments.Get()) > 0 }, func() {
+		// Top row: editor + top-right [👁 预览] & [⤢ 聚焦] controls
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
 			ui.Dynamic(func() {
-				atts := state.PendingAttachments.Get()
-				ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-					for _, att := range atts {
-						a := att
-						ui.Row().Style(
-							s.Gap(6),
-							s.Padding(3, 9),
-							s.Radius(8),
-							s.Align(s.Center),
-							s.Background(colorSubtleBg),
-							s.BorderWidth(1),
-							s.BorderColor(colorBorder),
-						).Children(func() {
-							ui.Icon(iconPaperclip).Style(s.Width(12), s.Height(12), s.TextColor(colorTextMuted))
-							ui.Text(a.Filename).Style(s.FontSize(12), s.TextColor(colorText))
-							ui.ButtonBase().Style(styleIconButton, s.Padding(2)).Label("移除附件").OnClick(func() {
-								state.RemovePendingAttachment(a.Name)
-							}).Children(func() {
-								ui.Icon(iconClose).Style(s.Width(11), s.Height(11))
-							})
-						})
-					}
+				edSize := float32(state.EditorFontSize.Get())
+				ui.TextArea(state.Draft).
+					Placeholder("此刻的想法...").
+					Lines(2, 12).
+					OnSubmit(func() { state.Publish(state.Draft.Peek(), false) }).
+					Style(
+						s.Grow(1),
+						s.FontSize(edSize),
+						s.Background(colorCard),
+						s.BorderWidth(0),
+						s.Padding(2, 0),
+					)
+			})
+
+			ui.Dynamic(func() {
+				previewOn := state.ComposerPreview.Get()
+				pvStyle := styleIconButton
+				if previewOn {
+					pvStyle = s.Of(styleIconButton, s.Background(colorTagBg), s.TextColor(colorTagText))
+				}
+				ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+					ui.ButtonBase().Style(pvStyle, s.Padding(5)).Label("Markdown 预览").Tooltip("切换 Markdown 实时预览 (" + ui.ShortcutText(ui.Cmd, ui.KeyP) + ")").OnClick(func() {
+						state.ToggleComposerPreview()
+					}).Children(func() {
+						ui.Icon(iconEye).Style(s.Width(14), s.Height(14))
+					})
+					ui.ButtonBase().Style(styleIconButton, s.Padding(5)).Label("聚焦模式").Tooltip("聚焦写作模式 (" + ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyF) + ")").OnClick(func() {
+						state.ComposerFocus.Set(true)
+					}).Children(func() {
+						ui.Icon(iconMaximize).Style(s.Width(14), s.Height(14))
+					})
 				})
 			})
 		})
 
+		// Live Markdown preview pane when toggled on
+		ui.Show(func() bool { return state.ComposerPreview.Get() }, func() {
+			ui.Dynamic(func() {
+				txt := strings.TrimSpace(state.Draft.Get())
+				noteSize := state.NoteFontSize.Get()
+				preserve := state.PreserveBreaks.Get()
+
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(10, 12),
+					s.Radius(9),
+					s.Background(colorCanvas),
+					s.BorderWidth(1),
+					s.BorderColor(colorBorder),
+					s.Gap(6),
+				).Children(func() {
+					ui.Text("Markdown 实时预览").Style(s.FontSize(11), s.TextColor(colorTextFaint))
+					if txt == "" {
+						ui.Text("输入标题、列表、待办、**加粗** 或 *斜体* 即可在此实时预览。").Style(s.FontSize(12), s.TextColor(colorTextFaint))
+						return
+					}
+					mdOpts := markdown.Options{
+						Theme:              buildMarkdownTheme(noteSize),
+						PreserveLineBreaks: preserve,
+						LoadImage:          state.LoadMarkdownImage,
+					}
+					markdown.View(txt, &mdOpts)
+				})
+			})
+		})
+
+		renderComposerPendingAttachments(state)
+		renderComposerToolbar(state, onPickFile, false)
+	})
+}
+
+func renderComposerPendingAttachments(state *AppState) {
+	ui.Show(func() bool { return len(state.PendingAttachments.Get()) > 0 }, func() {
 		ui.Dynamic(func() {
-			uiSize := float32(state.UIFontSize.Get())
-			vis := state.DraftVisibility.Get()
-			publishing := state.Publishing.Get()
-			uploading := state.Uploading.Get()
+			atts := state.PendingAttachments.Get()
+			ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+				for _, att := range atts {
+					a := att
+					ui.Row().Style(
+						s.Gap(6),
+						s.Padding(3, 9),
+						s.Radius(8),
+						s.Align(s.Center),
+						s.Background(colorSubtleBg),
+						s.BorderWidth(1),
+						s.BorderColor(colorBorder),
+					).Children(func() {
+						ui.Icon(iconPaperclip).Style(s.Width(12), s.Height(12), s.TextColor(colorTextMuted))
+						ui.Text(a.Filename).Style(s.FontSize(12), s.TextColor(colorText))
+						ui.ButtonBase().Style(styleIconButton, s.Padding(2)).Label("移除附件").OnClick(func() {
+							state.RemovePendingAttachment(a.Name)
+						}).Children(func() {
+							ui.Icon(iconClose).Style(s.Width(11), s.Height(11))
+						})
+					})
+				}
+			})
+		})
+	})
+}
 
-			visMenu := func(menu *ui.Menu) {
-				menu.Item("仅自己 (Private)").OnClick(func() {
-					state.DraftVisibility.Set(memos.VisibilityPrivate)
-				})
-				menu.Item("登录用户可见 (Protected)").OnClick(func() {
-					state.DraftVisibility.Set(memos.VisibilityProtected)
-				})
-				menu.Item("所有人可见 (Public)").OnClick(func() {
-					state.DraftVisibility.Set(memos.VisibilityPublic)
-				})
-			}
+func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave bool) {
+	ui.Dynamic(func() {
+		uiSize := float32(state.UIFontSize.Get())
+		vis := state.DraftVisibility.Get()
+		publishing := state.Publishing.Get()
+		uploading := state.Uploading.Get()
 
-			toolBtn := func(icon *ui.SVG, label, tip string, onClick func()) {
-				ui.ButtonBase().Style(
-					s.Width(28),
-					s.Height(28),
+		visMenu := func(menu *ui.Menu) {
+			menu.Item("仅自己 (Private)").OnClick(func() {
+				state.DraftVisibility.Set(memos.VisibilityPrivate)
+			})
+			menu.Item("登录用户可见 (Protected)").OnClick(func() {
+				state.DraftVisibility.Set(memos.VisibilityProtected)
+			})
+			menu.Item("所有人可见 (Public)").OnClick(func() {
+				state.DraftVisibility.Set(memos.VisibilityPublic)
+			})
+		}
+
+		toolBtn := func(icon *ui.SVG, label, tip string, onClick func()) {
+			ui.ButtonBase().Style(
+				s.Width(28),
+				s.Height(28),
+				s.Radius(7),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(s.Hex("#00000000")),
+				s.TextColor(colorTextMuted),
+				s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+			).Label(label).Tooltip(tip).OnClick(onClick).Children(func() {
+				ui.Icon(icon).Style(s.Width(15), s.Height(15))
+			})
+		}
+
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Padding(4, 0, 0, 0),
+		).Children(func() {
+			ui.Row().Style(s.Gap(3), s.Align(s.Center)).Children(func() {
+				toolBtn(iconImage, "上传附件", "上传图片或文件附件", func() {
+					if onPickFile != nil {
+						onPickFile()
+					}
+				})
+				toolBtn(iconCheckSq, "插入待办", "插入待办 ("+ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyL)+")", func() {
+					appendSnippet(state.Draft, "- [ ] ")
+				})
+				toolBtn(iconTag, "插入标签", "插入标签 ("+ui.ShortcutText(ui.Cmd, ui.KeyJ)+")", func() {
+					appendSnippetInline(state.Draft, "#")
+				})
+				toolBtn(iconBold, "加粗", "插入加粗 ("+ui.ShortcutText(ui.Cmd, ui.KeyB)+")", func() {
+					appendSnippetInline(state.Draft, "**加粗**")
+				})
+				toolBtn(iconCode, "代码块", "插入代码块 ("+ui.ShortcutText(ui.Cmd, ui.KeyE)+")", func() {
+					appendSnippet(state.Draft, "```\n\n```")
+				})
+
+				ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))
+
+				visBtn := ui.ButtonBase().Style(
+					s.Gap(5),
+					s.Padding(5, 8),
 					s.Radius(7),
 					s.Align(s.Center),
-					s.Justify(s.Center),
 					s.Background(s.Hex("#00000000")),
 					s.TextColor(colorTextMuted),
 					s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
-				).Label(label).Tooltip(tip).OnClick(onClick).Children(func() {
-					ui.Icon(icon).Style(s.Width(15), s.Height(15))
+				).Children(func() {
+					ui.Icon(visibilityIcon(vis)).Style(s.Width(13), s.Height(13))
+					ui.Text(visibilityLabel(vis)).Style(s.FontSize(uiSize))
+					ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(colorTextFaint))
 				})
-			}
-
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
-				s.Padding(4, 0, 0, 0),
-			).Children(func() {
-				ui.Row().Style(s.Gap(3), s.Align(s.Center)).Children(func() {
-					// Direct, always-visible 1-click upload & Markdown formatting actions
-					toolBtn(iconImage, "上传附件", "上传图片或文件附件", func() {
-						if onPickFile != nil {
-							onPickFile()
-						}
-					})
-					toolBtn(iconCheckSq, "插入待办", "插入待办事项 (- [ ] )", func() {
-						appendSnippet(state.Draft, "- [ ] ")
-					})
-					toolBtn(iconTag, "插入标签", "插入标签 (#)", func() {
-						appendSnippetInline(state.Draft, "#")
-					})
-					toolBtn(iconBold, "加粗", "插入加粗文本 (**文字**)", func() {
-						appendSnippetInline(state.Draft, "**加粗**")
-					})
-					toolBtn(iconCode, "代码块", "插入代码块", func() {
-						appendSnippet(state.Draft, "```\n\n```")
-					})
-
-					// Subtle separator before visibility selector
-					ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))
-
-					visBtn := ui.ButtonBase().Style(
-						s.Gap(5),
-						s.Padding(5, 8),
-						s.Radius(7),
-						s.Align(s.Center),
-						s.Background(s.Hex("#00000000")),
-						s.TextColor(colorTextMuted),
-						s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
-					).Children(func() {
-						ui.Icon(visibilityIcon(vis)).Style(s.Width(13), s.Height(13))
-						ui.Text(visibilityLabel(vis)).Style(s.FontSize(uiSize))
-						ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(colorTextFaint))
-					})
-					visBtn.PopoverMenuButton(visMenu, ui.PopoverMenuButtonOptions{
-						Placement: ui.Placement{Align: s.Start},
-					})
-
-					if uploading {
-						ui.Text("上传中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
-					}
+				visBtn.PopoverMenuButton(visMenu, ui.PopoverMenuButtonOptions{
+					Placement: ui.Placement{Align: s.Start},
 				})
 
-				saveLabel := "保存"
-				if publishing {
-					saveLabel = "保存中..."
+				if uploading {
+					ui.Text("上传中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
 				}
-				ui.Button(saveLabel).Style(styleSaveButton, s.FontSize(uiSize)).OnClick(func() {
-					state.Publish(state.Draft.Peek(), false)
-				})
+			})
+
+			saveLabel := "保存"
+			if publishing {
+				saveLabel = "保存中..."
+			}
+			ui.Button(saveLabel).Style(styleSaveButton, s.FontSize(uiSize)).OnClick(func() {
+				state.Publish(state.Draft.Peek(), false)
+				if closeFocusOnSave {
+					state.ComposerFocus.Set(false)
+				}
 			})
 		})
 	})
 }
 
 func renderAttachmentsView(state *AppState) {
-	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	attScroll := ui.NewScrollState()
+	var lastAttLoad time.Time
+	ui.ScrollView().
+		TrackScroll(attScroll).
+		OnScroll(func(ev ui.ScrollEvent) bool {
+			if ev.DY > 0 && time.Since(lastAttLoad) > 220*time.Millisecond {
+				maxY := attScroll.MaxY()
+				if maxY > 0 && attScroll.Y() >= maxY-160 && state.AttVisibleLimit.Peek() < len(state.Attachments.Peek()) {
+					lastAttLoad = time.Now()
+					state.ShowMoreAttachments()
+				}
+			}
+			return false
+		}).
+		Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(24, 28, 40, 28)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Gap(16)).Children(func() {
 				ui.Dynamic(func() {
@@ -1189,7 +1896,6 @@ func renderAttachmentsView(state *AppState) {
 					attLimit := state.AttVisibleLimit.Get()
 					loading := state.LoadingAtts.Get()
 
-					// Build image-only slice for Lightbox navigation across the Attachments Gallery.
 					var galleryImages []memos.Attachment
 					imgIndexByName := make(map[string]int)
 					for _, a := range atts {
@@ -1344,7 +2050,7 @@ func RenderQuickCapture(state *AppState, onClose func()) {
 			ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
 				ui.Icon(iconZap).Style(s.Width(15), s.Height(15), s.TextColor(colorAccent))
 				ui.Text("快速记录").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(colorText))
-				ui.Text("⌘↵ 保存").Style(s.FontSize(11), s.TextColor(colorTextFaint))
+				ui.Text(ui.ShortcutText(ui.Cmd, ui.KeyEnter)+" 保存").Style(s.FontSize(11), s.TextColor(colorTextFaint))
 			})
 			ui.ButtonBase().Style(styleIconButton).Label("关闭").OnClick(onClose).Children(func() {
 				ui.Icon(iconClose).Style(s.Width(14), s.Height(14))
