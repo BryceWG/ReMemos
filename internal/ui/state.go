@@ -158,9 +158,11 @@ type AppState struct {
 	ComposerFocus      *ui.Signal[bool]
 	ComposerPreview    *ui.Signal[bool]
 
-	// Inline editor state
-	EditingMemoID *ui.Signal[string]
-	EditingDraft  *ui.Signal[string]
+	// Memo editor state (used in floating Focus Edit modal & inline fallback)
+	EditingMemoID     *ui.Signal[string]
+	EditingDraft      *ui.Signal[string]
+	EditingVisibility *ui.Signal[memos.Visibility]
+	EditingSaving     *ui.Signal[bool]
 
 	// Quick capture panel state
 	QuickDraft *ui.Signal[string]
@@ -290,6 +292,8 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		ComposerPreview:    ui.NewSignal(cfg.ComposerPreview),
 		EditingMemoID:      ui.NewSignal(""),
 		EditingDraft:       ui.NewSignal(""),
+		EditingVisibility:  ui.NewSignal(vis),
+		EditingSaving:      ui.NewSignal(false),
 		QuickDraft:         ui.NewSignal(""),
 		CollapseHeight:     ui.NewSignal(cfg.EffectiveCollapseHeight()),
 		ExpandedMemos:      ui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
@@ -358,6 +362,7 @@ func (a *AppState) runAsync(label string, fn func()) {
 					a.LoadingAtts.Set(false)
 					a.Publishing.Set(false)
 					a.Uploading.Set(false)
+					a.EditingSaving.Set(false)
 					a.LightboxLoading.Set(false)
 					a.showError(fmt.Sprintf("%s时发生内部错误: %v", label, r))
 				})
@@ -1753,24 +1758,43 @@ func (a *AppState) ToggleTask(m memos.Memo, line int, checked bool) {
 	})
 }
 
-// SaveEdit commits edited markdown content for a memo.
+// SaveEdit commits edited markdown content (and visibility if changed) for a memo.
 func (a *AppState) SaveEdit(m memos.Memo) {
-	content := strings.TrimSpace(a.EditingDraft.Peek())
-	if content == "" {
+	if a.EditingSaving.Peek() {
 		return
 	}
+	content := strings.TrimSpace(a.EditingDraft.Peek())
+	if content == "" {
+		a.Toast("笔记内容不能为空")
+		return
+	}
+	req := memos.UpdateMemoRequest{Content: &content}
+	if vis := a.EditingVisibility.Peek(); vis != "" && vis != m.Visibility {
+		v := vis
+		req.Visibility = &v
+	}
+	a.EditingSaving.Set(true)
 	client := a.clientFrom(a.Config.Peek())
 	a.runAsync("更新笔记", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		updated, err := client.UpdateMemo(ctx, m.Name, memos.UpdateMemoRequest{Content: &content})
+		updated, err := client.UpdateMemo(ctx, m.Name, req)
 		a.post(func() {
+			a.EditingSaving.Set(false)
 			if err != nil {
 				a.showError("更新失败: " + err.Error())
 				return
 			}
 			a.EditingMemoID.Set("")
+			if a.AIFormatUndoTarget.Peek() == "edit" {
+				a.AIFormatUndoText.Set("")
+				a.AIFormatUndoTarget.Set("")
+			}
 			a.replaceMemo(*updated)
+			if rm := a.ReadingMemo.Peek(); rm != nil && rm.Name == updated.Name {
+				cp := *updated
+				a.ReadingMemo.Set(&cp)
+			}
 			a.Toast("已保存修改")
 			a.AutoEmbedSingleMemo(*updated)
 		})

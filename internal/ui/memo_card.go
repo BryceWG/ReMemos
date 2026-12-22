@@ -55,8 +55,7 @@ func buildMemoMenu(state *AppState, m memos.Memo) func(menu *ui.Menu) {
 		}
 		menu.Item(pinLabel).OnClick(func() { state.TogglePin(m) })
 		menu.Item("编辑").OnClick(func() {
-			state.EditingMemoID.Set(m.Name)
-			state.EditingDraft.Set(m.Content)
+			state.OpenFocusEdit(m)
 		})
 		menu.Item("批量选择此笔记").OnClick(func() {
 			state.EnterBatchMode(m.Name)
@@ -220,8 +219,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 			return
 		}
 		if ev.Clicks >= 2 && state.EditingMemoID.Peek() != m.Name {
-			state.EditingMemoID.Set(m.Name)
-			state.EditingDraft.Set(m.Content)
+			state.OpenFocusEdit(m)
 		}
 	}
 
@@ -332,8 +330,8 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 			})
 		})
 
-		// Body: inline multiline Markdown editor when editing, otherwise live-sized Markdown view
-		isEditing := func() bool { return state.EditingMemoID.Get() == m.Name }
+		// Body: inline multiline Markdown editor only when editing outside the floating Focus modal
+		isEditing := func() bool { return state.EditingMemoID.Get() == m.Name && state.ReadingMemo.Get() == nil }
 		ui.Show(isEditing, func() {
 			ui.Dynamic(func() {
 				edSize := float32(state.EditorFontSize.Get())

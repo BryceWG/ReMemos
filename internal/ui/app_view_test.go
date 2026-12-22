@@ -372,3 +372,86 @@ func TestCalendarPageTimelineDisplaySearchTagFocusAndPreview(t *testing.T) {
 		t.Errorf("unexpected owned writes: %v", w)
 	}
 }
+
+func TestFloatingFocusEditOverlay(t *testing.T) {
+	cfg := config.Default()
+	cfg.ServerURL = "https://memos.example.com"
+	cfg.AccessToken = "test_token"
+	state := NewAppState(cfg, false)
+	items := sampleMemos()
+	state.SetMemos(items)
+	target := items[1] // VisibilityPublic
+
+	tt := ui.NewTester(func() {
+		RenderMainView(state, func() {})
+	}, 1200, 820)
+	t.Cleanup(tt.Close)
+
+	// 1. Open floating reading view
+	state.OpenReadingView(target)
+	tt.Frame()
+	if !tt.HasText("编辑") || !tt.HasText("分享图片") {
+		t.Fatalf("expected reading overlay header actions")
+	}
+
+	// 2. Switch seamlessly into Focus Edit Mode inside the same floating modal
+	state.StartReadingEdit(target)
+	tt.Frame()
+	if state.EditingMemoID.Peek() != target.Name {
+		t.Fatalf("expected EditingMemoID=%q, got %q", target.Name, state.EditingMemoID.Peek())
+	}
+	if state.EditingDraft.Peek() != target.Content {
+		t.Fatalf("expected EditingDraft to equal memo content")
+	}
+	if state.EditingVisibility.Peek() != memos.VisibilityPublic {
+		t.Fatalf("expected EditingVisibility=%q, got %q", memos.VisibilityPublic, state.EditingVisibility.Peek())
+	}
+	if state.ActiveEditorDraft() != state.EditingDraft {
+		t.Fatalf("expected ActiveEditorDraft to return EditingDraft while editing")
+	}
+	if !tt.HasText("聚焦编辑 · Esc 返回阅读") || !tt.HasText("保存修改") {
+		t.Fatalf("expected floating focus edit UI controls")
+	}
+
+	// 3. Side-by-side live Markdown preview in Focus Edit Mode
+	state.ComposerPreview.Set(true)
+	state.EditingDraft.Set("# 修改后的标题\n\n---\n\n正文内容")
+	tt.Frame()
+	if !tt.HasText("Markdown 实时预览") {
+		t.Fatalf("expected live markdown preview in focus edit overlay")
+	}
+
+	// 4. CancelEdit returns to Reading Mode without dismissing the floating modal
+	state.CancelEdit()
+	tt.Frame()
+	if state.EditingMemoID.Peek() != "" {
+		t.Fatalf("expected CancelEdit to clear EditingMemoID")
+	}
+	if state.ReadingMemo.Peek() == nil || state.ReadingMemo.Peek().Name != target.Name {
+		t.Fatalf("expected CancelEdit to keep floating reading modal open")
+	}
+	if !tt.HasText("分享图片") {
+		t.Fatalf("expected reading mode to resume after CancelEdit")
+	}
+
+	// 5. OpenFocusEdit opens directly in edit mode, and CloseReadingView clears both
+	state.CloseReadingView()
+	tt.Frame()
+	state.OpenFocusEdit(target)
+	tt.Frame()
+	if state.ReadingMemo.Peek() == nil || state.EditingMemoID.Peek() != target.Name {
+		t.Fatalf("expected OpenFocusEdit to open floating modal directly in edit mode")
+	}
+	state.CloseReadingView()
+	tt.Frame()
+	if state.ReadingMemo.Peek() != nil || state.EditingMemoID.Peek() != "" {
+		t.Fatalf("expected CloseReadingView to close modal and clear edit state")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}

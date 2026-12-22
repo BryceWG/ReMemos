@@ -14,8 +14,8 @@ import (
 	"rememos/internal/memos"
 )
 
-// renderReadingOverlay displays a centered floating reading modal matching Focus Mode's design,
-// ideal for reading long memos comfortably without losing timeline scroll position.
+// renderReadingOverlay displays a centered floating modal for both comfortable reading
+// and full-featured Focus Mode editing of an existing memo (matching the top composer's Focus Mode).
 func renderReadingOverlay(state *AppState) {
 	ui.Box().Style(
 		s.Direction(s.Stacked),
@@ -28,7 +28,7 @@ func renderReadingOverlay(state *AppState) {
 			s.Height(s.Fill),
 			s.Radius(0),
 			s.Background(s.RGBA(20, 20, 19, 0.45)),
-		).Label("关闭阅读视图").OnClick(func() {
+		).Label("关闭聚焦视图").OnClick(func() {
 			state.CloseReadingView()
 		})
 
@@ -45,27 +45,21 @@ func renderReadingOverlay(state *AppState) {
 					return
 				}
 				m := *mp
-				uiSize := float32(state.UIFontSize.Get())
-				noteSize := state.NoteFontSize.Get()
+				isEditing := state.EditingMemoID.Get() == m.Name
 				dateLabel := memos.FormatMemoDate(m.Timestamp(), time.Now())
 				fullTS := ""
 				if !m.Timestamp().IsZero() {
 					fullTS = m.Timestamp().Local().Format("2006-01-02 15:04:05")
 				}
-				tags := memos.ExtractTags(m)
-				var imageAtts []memos.Attachment
-				var fileAtts []memos.Attachment
-				for _, att := range m.Attachments {
-					if att.IsImage() {
-						imageAtts = append(imageAtts, att)
-					} else {
-						fileAtts = append(fileAtts, att)
-					}
+
+				maxW := float32(840)
+				if isEditing {
+					maxW = 920
 				}
 
 				card := ui.Column().Style(
 					s.Width(s.Fill),
-					s.MaxWidth(840),
+					s.MaxWidth(maxW),
 					s.Height(s.Fill),
 					s.MaxHeight(760),
 					s.Background(colorCard),
@@ -77,125 +71,382 @@ func renderReadingOverlay(state *AppState) {
 				)
 				card.OnPointer(func(ui.PointerEvent) {})
 				card.Children(func() {
-					// Header bar
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
-						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-							ui.Icon(iconBookOpen).Style(s.Width(15), s.Height(15), s.TextColor(colorTextMuted))
-							tEl := ui.Text(dateLabel).Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorText))
-							if fullTS != "" {
-								tEl.Tooltip(fullTS)
-							}
-							if m.Visibility != memos.VisibilityPrivate {
-								ui.Text(visibilityLabel(m.Visibility)).Style(
-									s.FontSize(11),
-									s.Padding(2, 7),
-									s.Radius(5),
-									s.Background(colorSubtleBg),
-									s.TextColor(colorTextMuted),
-								)
-							}
-							if m.Pinned {
-								ui.Text("置顶").Style(
-									s.FontSize(11),
-									s.Padding(2, 7),
-									s.Radius(5),
-									s.Background(colorTagBg),
-									s.TextColor(colorTagText),
-								)
-							}
-						})
+					if isEditing {
+						renderReadingEditMode(state, m, dateLabel, fullTS)
+						return
+					}
+					renderReadingViewMode(state, m, dateLabel, fullTS)
+				})
+			})
+		})
+	})
+}
 
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(4, 9), s.Align(s.Center)).
-								Tooltip("将当前笔记导出为分享图片").
-								OnClick(func() {
-									state.OpenShareModal(m)
-								}).
-								Children(func() {
-									ui.Icon(iconShare).Style(s.Width(13), s.Height(13))
-									ui.Text("分享图片").Style(s.FontSize(uiSize - 1))
-								})
-							ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(4, 9), s.Align(s.Center)).
-								Tooltip("让 AI 参考已有标签生成标签建议").
-								OnClick(func() {
-									mm := m
-									state.RequestAITagSuggestions(&mm)
-								}).
-								Children(func() {
-									ui.Icon(iconSparkles).Style(s.Width(13), s.Height(13))
-									ui.Text("AI 标签").Style(s.FontSize(uiSize - 1))
-								})
-							ui.Button("编辑").Style(styleSecondaryButton, s.FontSize(uiSize-1), s.Padding(4, 10)).OnClick(func() {
-								state.CloseReadingView()
-								state.EditingMemoID.Set(m.Name)
-								state.EditingDraft.Set(m.Content)
-								state.OpenMemoByID(m.Name)
-							})
-							ui.Button("复制").Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(4, 9)).OnClick(func() {
-								state.CopyText(m.Content, "已复制 Markdown 内容")
-							})
-							ui.ButtonBase().Style(styleIconButton, s.Padding(5)).Label("关闭阅读视图").Tooltip("关闭 (Esc)").OnClick(func() {
-								state.CloseReadingView()
+func renderReadingViewMode(state *AppState, m memos.Memo, dateLabel, fullTS string) {
+	ui.Dynamic(func() {
+		uiSize := float32(state.UIFontSize.Get())
+		noteSize := state.NoteFontSize.Get()
+		tags := memos.ExtractTags(m)
+		var imageAtts []memos.Attachment
+		var fileAtts []memos.Attachment
+		for _, att := range m.Attachments {
+			if att.IsImage() {
+				imageAtts = append(imageAtts, att)
+			} else {
+				fileAtts = append(fileAtts, att)
+			}
+		}
+
+		// Header bar
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Icon(iconBookOpen).Style(s.Width(15), s.Height(15), s.TextColor(colorTextMuted))
+				tEl := ui.Text(dateLabel).Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorText))
+				if fullTS != "" {
+					tEl.Tooltip(fullTS)
+				}
+				if m.Visibility != memos.VisibilityPrivate {
+					ui.Text(visibilityLabel(m.Visibility)).Style(
+						s.FontSize(11),
+						s.Padding(2, 7),
+						s.Radius(5),
+						s.Background(colorSubtleBg),
+						s.TextColor(colorTextMuted),
+					)
+				}
+				if m.Pinned {
+					ui.Text("置顶").Style(
+						s.FontSize(11),
+						s.Padding(2, 7),
+						s.Radius(5),
+						s.Background(colorTagBg),
+						s.TextColor(colorTagText),
+					)
+				}
+			})
+
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(4, 9), s.Align(s.Center)).
+					Tooltip("将当前笔记导出为分享图片").
+					OnClick(func() {
+						state.OpenShareModal(m)
+					}).
+					Children(func() {
+						ui.Icon(iconShare).Style(s.Width(13), s.Height(13))
+						ui.Text("分享图片").Style(s.FontSize(uiSize - 1))
+					})
+				ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(4, 9), s.Align(s.Center)).
+					Tooltip("让 AI 参考已有标签生成标签建议").
+					OnClick(func() {
+						mm := m
+						state.RequestAITagSuggestions(&mm)
+					}).
+					Children(func() {
+						ui.Icon(iconSparkles).Style(s.Width(13), s.Height(13))
+						ui.Text("AI 标签").Style(s.FontSize(uiSize - 1))
+					})
+				ui.Button("编辑").Style(styleSecondaryButton, s.FontSize(uiSize-1), s.Padding(4, 10)).Tooltip("在当前聚焦视图中完整编辑（双击正文也可进入）").OnClick(func() {
+					state.StartReadingEdit(m)
+				})
+				ui.Button("复制").Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(4, 9)).OnClick(func() {
+					state.CopyText(m.Content, "已复制 Markdown 内容")
+				})
+				ui.ButtonBase().Style(styleIconButton, s.Padding(5)).Label("关闭阅读视图").Tooltip("关闭 (Esc)").OnClick(func() {
+					state.CloseReadingView()
+				}).Children(func() {
+					ui.Icon(iconClose).Style(s.Width(15), s.Height(15))
+				})
+			})
+		})
+
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+		// Scrollable full memo body (double-click enters Focus Edit Mode seamlessly)
+		enterFocusEditOnDoubleClick := func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks >= 2 {
+				state.StartReadingEdit(m)
+			}
+		}
+		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+			body := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(14), s.Padding(4, 2, 12, 2))
+			body.OnPointer(enterFocusEditOnDoubleClick)
+			body.Children(func() {
+				mdOpts := buildMarkdownOptions(state, noteSize+1, func(line int, checked bool) {
+					state.ToggleTask(m, line, checked)
+				})
+				mdEl := markdown.View(m.Content, &mdOpts)
+				mdEl.Style(s.Width(s.Fill), s.MinWidth(0))
+				mdEl.OnPointer(enterFocusEditOnDoubleClick)
+
+				if len(imageAtts) > 0 {
+					renderImageAttachmentGrid(state, imageAtts)
+				}
+				if len(fileAtts) > 0 {
+					client := state.clientFrom(state.Config.Peek())
+					ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+						for _, att := range fileAtts {
+							a := att
+							attURL := client.AttachmentURL(a)
+							ui.ButtonBase().Style(
+								s.Gap(5),
+								s.Padding(4, 10),
+								s.Radius(8),
+								s.Align(s.Center),
+								s.Background(colorSubtleBg),
+								s.BorderWidth(1),
+								s.BorderColor(colorBorder),
+								s.TextColor(colorText),
+								s.Hover(s.Background(colorSubtleHover)),
+							).OnClick(func() {
+								if attURL != "" {
+									_ = mygo.Shell.OpenExternal(attURL)
+								}
 							}).Children(func() {
-								ui.Icon(iconClose).Style(s.Width(15), s.Height(15))
+								ui.Icon(iconPaperclip).Style(s.Width(12), s.Height(12), s.TextColor(colorTextMuted))
+								ui.Text(a.Filename).Style(s.FontSize(12))
 							})
-						})
+						}
 					})
-
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
-
-					// Scrollable full memo body
-					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
-						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(14), s.Padding(4, 2, 12, 2)).Children(func() {
-							mdOpts := buildMarkdownOptions(state, noteSize+1, func(line int, checked bool) {
-								state.ToggleTask(m, line, checked)
+				}
+				if len(tags) > 0 {
+					ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+						for _, tag := range tags {
+							t := tag
+							ui.Button("#"+t).Style(stylePillButton, s.FontSize(uiSize-1)).OnClick(func() {
+								state.CloseReadingView()
+								state.SelectTag(t)
 							})
-							mdEl := markdown.View(m.Content, &mdOpts)
+						}
+					})
+				}
+			})
+		})
+	})
+}
+
+func renderReadingEditMode(state *AppState, m memos.Memo, dateLabel, fullTS string) {
+	// Header: date + Focus Edit hint + live Markdown preview toggle + close
+	ui.Dynamic(func() {
+		uiSize := float32(state.UIFontSize.Get())
+		previewOn := state.ComposerPreview.Get()
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Icon(iconEdit).Style(s.Width(15), s.Height(15), s.TextColor(colorTextMuted))
+				tEl := ui.Text(dateLabel).Style(s.FontSize(uiSize), s.FontWeight(s.Medium), s.TextColor(colorText))
+				if fullTS != "" {
+					tEl.Tooltip(fullTS)
+				}
+				ui.Text("聚焦编辑 · Esc 返回阅读").Style(s.FontSize(11), s.TextColor(colorTextFaint))
+			})
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				pvStyle := styleGhostButton
+				if previewOn {
+					pvStyle = stylePillButton
+				}
+				ui.ButtonBase().Style(pvStyle, s.Gap(4), s.Padding(4, 9), s.Align(s.Center)).
+					Tooltip("切换实时 Markdown 预览 (" + ui.ShortcutText(ui.Cmd, ui.KeyP) + ")").
+					OnClick(func() { state.ToggleComposerPreview() }).
+					Children(func() {
+						ui.Icon(iconEye).Style(s.Width(13), s.Height(13))
+						ui.Text("预览").Style(s.FontSize(12))
+					})
+				ui.ButtonBase().Style(styleIconButton, s.Padding(5)).Label("关闭聚焦编辑").Tooltip("关闭弹窗").OnClick(func() {
+					state.CloseReadingView()
+				}).Children(func() {
+					ui.Icon(iconClose).Style(s.Width(15), s.Height(15))
+				})
+			})
+		})
+	})
+
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+	// Spacious full-height editor + optional side-by-side live Markdown preview.
+	// Note: this Dynamic intentionally does NOT read state.EditingDraft so typing never rebuilds TextArea or loses focus.
+	ui.Dynamic(func() {
+		edSize := float32(state.EditorFontSize.Get())
+		edFont := state.EditorFontFamily.Get()
+		_ = state.FontsVersion.Get()
+		noteSize := state.NoteFontSize.Get()
+		previewOn := state.ComposerPreview.Get()
+
+		ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.Gap(16)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+				edAttrs := []s.Attr{
+					s.Width(s.Fill),
+					s.Grow(1),
+					s.FontSize(edSize + 1),
+					s.Background(colorCard),
+					s.BorderWidth(0),
+					s.Padding(2, 0),
+				}
+				if edFont != "" {
+					edAttrs = append(edAttrs, s.Font(edFont))
+				}
+				ui.TextArea(state.EditingDraft).
+					Placeholder("编辑笔记内容...").
+					Lines(12, 32).
+					OnSubmit(func() { state.SaveEdit(m) }).
+					Style(edAttrs...)
+			})
+
+			if previewOn {
+				ui.Box().Style(s.Width(1), s.Height(s.Fill), s.Background(colorBorder))
+				ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+					ui.Dynamic(func() {
+						txt := strings.TrimSpace(state.EditingDraft.Get())
+						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(8), s.Padding(2, 4)).Children(func() {
+							ui.Text("Markdown 实时预览").Style(s.FontSize(11), s.TextColor(colorTextFaint))
+							if txt == "" {
+								ui.Text("在左侧输入内容即可实时预览标题、列表、待办、分割线与加粗斜体...").Style(s.FontSize(13), s.TextColor(colorTextFaint))
+								return
+							}
+							mdOpts := buildMarkdownOptions(state, noteSize, nil)
+							mdEl := markdown.View(txt, &mdOpts)
 							mdEl.Style(s.Width(s.Fill), s.MinWidth(0))
-
-							if len(imageAtts) > 0 {
-								renderImageAttachmentGrid(state, imageAtts)
-							}
-							if len(fileAtts) > 0 {
-								client := state.clientFrom(state.Config.Peek())
-								ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-									for _, att := range fileAtts {
-										a := att
-										attURL := client.AttachmentURL(a)
-										ui.ButtonBase().Style(
-											s.Gap(5),
-											s.Padding(4, 10),
-											s.Radius(8),
-											s.Align(s.Center),
-											s.Background(colorSubtleBg),
-											s.BorderWidth(1),
-											s.BorderColor(colorBorder),
-											s.TextColor(colorText),
-											s.Hover(s.Background(colorSubtleHover)),
-										).OnClick(func() {
-											if attURL != "" {
-												_ = mygo.Shell.OpenExternal(attURL)
-											}
-										}).Children(func() {
-											ui.Icon(iconPaperclip).Style(s.Width(12), s.Height(12), s.TextColor(colorTextMuted))
-											ui.Text(a.Filename).Style(s.FontSize(12))
-										})
-									}
-								})
-							}
-							if len(tags) > 0 {
-								ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-									for _, tag := range tags {
-										t := tag
-										ui.Button("#"+t).Style(stylePillButton, s.FontSize(uiSize-1)).OnClick(func() {
-											state.CloseReadingView()
-											state.SelectTag(t)
-										})
-									}
-								})
-							}
 						})
 					})
+				})
+			}
+		})
+	})
+
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+	// Full formatting, AI & visibility footer toolbar (mirrors renderComposerToolbar)
+	renderEditFocusToolbar(state, m)
+}
+
+func renderEditFocusToolbar(state *AppState, m memos.Memo) {
+	ui.Dynamic(func() {
+		uiSize := float32(state.UIFontSize.Get())
+		vis := state.EditingVisibility.Get()
+		if vis == "" {
+			vis = m.Visibility
+		}
+		saving := state.EditingSaving.Get()
+		formatBusy := state.AIFormatBusy.Get()
+		actionLbl := state.AIActionLabel.Get()
+		if actionLbl == "" {
+			actionLbl = "排版"
+		}
+		hasUndo := state.AIFormatUndoText.Get() != "" && state.AIFormatUndoTarget.Get() == "edit"
+
+		visMenu := func(menu *ui.Menu) {
+			menu.Item("仅自己 (Private)").OnClick(func() {
+				state.EditingVisibility.Set(memos.VisibilityPrivate)
+			})
+			menu.Item("登录用户可见 (Protected)").OnClick(func() {
+				state.EditingVisibility.Set(memos.VisibilityProtected)
+			})
+			menu.Item("所有人可见 (Public)").OnClick(func() {
+				state.EditingVisibility.Set(memos.VisibilityPublic)
+			})
+		}
+
+		toolBtn := func(icon *ui.SVG, label, tip string, onClick func()) {
+			ui.ButtonBase().Style(
+				s.Width(28),
+				s.Height(28),
+				s.Radius(7),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(s.Hex("#00000000")),
+				s.TextColor(colorTextMuted),
+				s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+			).Label(label).Tooltip(tip).OnClick(onClick).Children(func() {
+				ui.Icon(icon).Style(s.Width(15), s.Height(15))
+			})
+		}
+
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Wrap(true),
+			s.Gap(8),
+		).Children(func() {
+			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				toolBtn(iconCheckSq, "插入待办", "插入待办 ("+ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyL)+")", func() {
+					appendSnippet(state.EditingDraft, "- [ ] ")
+				})
+				toolBtn(iconTag, "插入标签", "插入标签 ("+ui.ShortcutText(ui.Cmd, ui.KeyJ)+")", func() {
+					appendSnippetInline(state.EditingDraft, "#")
+				})
+				toolBtn(iconBold, "加粗", "插入加粗 ("+ui.ShortcutText(ui.Cmd, ui.KeyB)+")", func() {
+					appendSnippetInline(state.EditingDraft, "**加粗**")
+				})
+				toolBtn(iconCode, "代码块", "插入代码块 ("+ui.ShortcutText(ui.Cmd, ui.KeyE)+")", func() {
+					appendSnippet(state.EditingDraft, "```\n\n```")
+				})
+
+				ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))
+
+				toolBtn(iconSparkles, "AI 推荐标签", "AI 参考已有标签生成建议（确认后插入）", func() {
+					state.RequestAITagSuggestions(nil)
+				})
+				fmtTip := "AI 优化 Markdown 排版（不改写原意）"
+				if formatBusy {
+					fmtTip = "正在处理..."
+				}
+				toolBtn(iconWand, "AI 优化排版", fmtTip, func() {
+					state.OptimizeActiveDraftFormat()
+				})
+				polishBtn := ui.ButtonBase().Style(
+					s.Gap(2),
+					s.Height(28),
+					s.Padding(0, 6),
+					s.Radius(7),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(s.Hex("#00000000")),
+					s.TextColor(colorTextMuted),
+					s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+				).Label("AI 润色").Tooltip("AI 润色（选择预设风格快捷触发）").Children(func() {
+					ui.Icon(iconFeather).Style(s.Width(14), s.Height(14))
+					ui.Icon(iconChevronDown).Style(s.Width(10), s.Height(10), s.TextColor(colorTextFaint))
+				})
+				polishBtn.PopoverMenuButton(buildPolishMenu(state), ui.PopoverMenuButtonOptions{
+					Placement: ui.Placement{Align: s.Start},
+				})
+				if formatBusy {
+					ui.Text(actionLbl + "中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTagText))
+				} else if hasUndo {
+					ui.Button("撤销" + actionLbl).Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 7)).OnClick(func() {
+						state.UndoAIFormat()
+					})
+				}
+
+				ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))
+
+				visBtn := ui.ButtonBase().Style(
+					s.Gap(5),
+					s.Padding(5, 8),
+					s.Radius(7),
+					s.Align(s.Center),
+					s.Background(s.Hex("#00000000")),
+					s.TextColor(colorTextMuted),
+					s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+				).Children(func() {
+					ui.Icon(visibilityIcon(vis)).Style(s.Width(13), s.Height(13))
+					ui.Text(visibilityLabel(vis)).Style(s.FontSize(uiSize))
+					ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(colorTextFaint))
+				})
+				visBtn.PopoverMenuButton(visMenu, ui.PopoverMenuButtonOptions{
+					Placement: ui.Placement{Align: s.Start},
+				})
+			})
+
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Button("取消").Style(styleGhostButton, s.FontSize(uiSize)).OnClick(func() {
+					state.CancelEdit()
+				})
+				saveLabel := "保存修改"
+				if saving {
+					saveLabel = "保存中..."
+				}
+				ui.Button(saveLabel).Style(styleSaveButton, s.FontSize(uiSize)).Tooltip("保存修改 (" + ui.ShortcutText(ui.Cmd, ui.KeyEnter) + ")").OnClick(func() {
+					state.SaveEdit(m)
 				})
 			})
 		})

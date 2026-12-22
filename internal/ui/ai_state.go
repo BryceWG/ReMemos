@@ -51,12 +51,51 @@ func (a *AppState) ToggleMemoExpanded(memoName string) {
 
 // OpenReadingView opens a memo in the centered floating reading modal.
 func (a *AppState) OpenReadingView(m memos.Memo) {
+	if editing := a.EditingMemoID.Peek(); editing != "" && editing != m.Name {
+		a.CancelEdit()
+	}
 	cp := m
 	a.ReadingMemo.Set(&cp)
 }
 
-// CloseReadingView dismisses the floating reading modal.
+// OpenFocusEdit opens a memo directly in the floating Focus modal in edit mode.
+func (a *AppState) OpenFocusEdit(m memos.Memo) {
+	cp := m
+	a.ReadingMemo.Set(&cp)
+	a.StartReadingEdit(cp)
+}
+
+// StartReadingEdit switches the currently open floating modal into full Focus Edit mode.
+func (a *AppState) StartReadingEdit(m memos.Memo) {
+	a.EditingMemoID.Set(m.Name)
+	a.EditingDraft.Set(m.Content)
+	vis := m.Visibility
+	if vis == "" {
+		vis = memos.VisibilityPrivate
+	}
+	a.EditingVisibility.Set(vis)
+	a.EditingSaving.Set(false)
+	if a.AIFormatUndoTarget.Peek() == "edit" {
+		a.AIFormatUndoText.Set("")
+		a.AIFormatUndoTarget.Set("")
+	}
+}
+
+// CancelEdit exits memo editing mode without saving changes.
+func (a *AppState) CancelEdit() {
+	a.EditingMemoID.Set("")
+	a.EditingSaving.Set(false)
+	if a.AIFormatUndoTarget.Peek() == "edit" {
+		a.AIFormatUndoText.Set("")
+		a.AIFormatUndoTarget.Set("")
+	}
+}
+
+// CloseReadingView dismisses the floating reading/editing modal and clears any active edit session for it.
 func (a *AppState) CloseReadingView() {
+	if rm := a.ReadingMemo.Peek(); rm != nil && a.EditingMemoID.Peek() == rm.Name {
+		a.CancelEdit()
+	}
 	a.ReadingMemo.Set(nil)
 }
 

@@ -51,11 +51,15 @@ func RenderMainView(state *AppState, onPickFile func()) {
 		case state.AITagModalOpen.Peek():
 			state.CloseAITagModal()
 		case state.ReadingMemo.Peek() != nil:
-			state.CloseReadingView()
+			if rm := state.ReadingMemo.Peek(); state.EditingMemoID.Peek() == rm.Name {
+				state.CancelEdit()
+			} else {
+				state.CloseReadingView()
+			}
 		case state.ComposerFocus.Peek():
 			state.ComposerFocus.Set(false)
 		case state.EditingMemoID.Peek() != "":
-			state.EditingMemoID.Set("")
+			state.CancelEdit()
 		case state.ShowSearch.Peek():
 			state.ShowSearch.Set(false)
 		case state.BatchMode.Peek():
