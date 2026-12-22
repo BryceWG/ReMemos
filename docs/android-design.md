@@ -336,11 +336,13 @@ data class EmbeddingEntity(
 | 项 | 取值 | 原因 |
 | --- | --- | --- |
 | compileSdk | 37.2：`release(37) { minorApiLevel = 2 }` | Miuix AAR 声明 `minCompileSdk=37`、`minCompileMinorSdk=2`，正文的 35 无法编译 |
-| AGP / Gradle | 9.5.3 / 9.9.3 | 上述 DSL 需要 AGP 9.x |
+| AGP / Gradle | 9.5.3 / 9.9.4 | 上述 DSL 需要 AGP 9.x |
 | Kotlin / JVM target | 2.5.0 / 21 | `miuix-nav` 在 Java 17 目标下报 `INLINE_FROM_HIGHER_PLATFORM` |
-| minSdk | 26（不变） | `miuix-blur` 声明 minSdk 33，需在 Manifest 加 `<uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />`，并为低版本保留降级外观 |
+| minSdk | **33（Android 13）** | 与 `miuix-blur` 的 minSdk 一致，不需要 `overrideLibrary`，也不需要维护 Android 12 及更早版本的降级外观 |
 | Miuix 坐标 | `top.yukonga.miuix.kmp:miuix-*-android:0.9.5-rc06` | 纯 Android 工程用 `-android` 后缀；`miuix-squircle` 由 `miuix-ui` 传递引入 |
 
+- 版本策略：新项目没有历史负担，一律采用最新稳定版与当前推荐 API；只有 Miuix 使用 rc06。
+- 数据库使用 **Room 3**（`androidx.room3` 3.0.3）+ `androidx.sqlite:sqlite-bundled` 2.7.1，替代正文的 Room 2.x。
 - 工程放在 Windows 盘，由 Windows 侧的 JDK、Android SDK 与 `gradlew.bat` 构建。
 
 ### A.2 主框架与导航（修订 §4.2）
@@ -369,12 +371,12 @@ data class EmbeddingEntity(
 
 - 暖石色盘通过 `ThemeController(lightColors = ..., darkColors = ...)` 注入，配 `System/Light/Dark` 模式；动态取色切换到 `MonetSystem/MonetLight/MonetDark`。
 - `keyColor` 为空时取系统壁纸色，此时自定义 `paletteStyle` 与 `colorSpec` 不生效。
-- 运行时着色器（模糊、玻璃、连续圆角）需要 API 33+，低版本圆角自动退回 `RoundedCornerShape`。库没有全局模糊开关，由应用统一提供一个「模糊效果」偏好，并逐组件按 skill 的降级矩阵处理。
+- minSdk 33 起，模糊、玻璃与连续圆角在所有支持的设备上可用，正文中的「低版本自动降级」不再适用。库没有全局模糊开关，由应用统一提供一个「模糊效果」偏好，关闭时逐组件按 skill 的降级矩阵处理。
 - 玻璃效果用于顶栏、底栏、弹窗与底部面板；列表中的笔记卡片使用普通 `Card`，避免大面积实时模糊影响滚动。
 
 ### A.5 本地检索（修订 §5.1）
 
-- Room 注解只支持 FTS3/FTS4，且系统自带 SQLite 不保证包含 FTS5。改用 `androidx.sqlite:sqlite-bundled` 驱动，FTS5 虚表与同步触发器在 Room 回调中以 SQL 创建。驱动选择在 Phase 1 建库时就要确定。
+- 正文示例使用 `@Fts4`，改用 Room 3 自带的 `@Fts5` 注解。系统自带 SQLite 不保证包含 FTS5，因此统一使用 `sqlite-bundled` 驱动，Phase 1 建库时就要确定。
 - 中文采用 `trigram` 分词。它无法匹配少于 3 个字符的查询，而两字词在中文里很常见，因此短查询退回 `LIKE '%…%'`。
 
 ### A.6 路线图补充（修订 §10）
