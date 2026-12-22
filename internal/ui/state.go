@@ -196,6 +196,13 @@ type AppState struct {
 	EmbeddingBusy      *ui.Signal[bool]
 	EmbeddingProgress  *ui.Signal[string]
 
+	// Batch management state (multi-select & bulk operations)
+	BatchMode      *ui.Signal[bool]
+	BatchSelected  *ui.Signal[map[string]bool]
+	BatchBusy      *ui.Signal[bool]
+	BatchProgress  *ui.Signal[string]
+	BatchModalMode *ui.Signal[string] // "", "tags", "delete"
+
 	// In-app update check state (reads repository version.json)
 	CheckingUpdate  *ui.Signal[bool]
 	UpdateAvailable *ui.Signal[*updater.CheckResult]
@@ -311,6 +318,11 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		AISearchResults:    ui.NewSignalFunc[[]AISearchHit](nil, nil),
 		EmbeddingBusy:      ui.NewSignal(false),
 		EmbeddingProgress:  ui.NewSignal(""),
+		BatchMode:          ui.NewSignal(false),
+		BatchSelected:      ui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		BatchBusy:          ui.NewSignal(false),
+		BatchProgress:      ui.NewSignal(""),
+		BatchModalMode:     ui.NewSignal(""),
 		CheckingUpdate:     ui.NewSignal(false),
 		UpdateAvailable:    ui.NewSignal[*updater.CheckResult](nil),
 		UpdateStatusMsg:    ui.NewSignal(""),
@@ -439,17 +451,14 @@ func (a *AppState) SetGlobalTags(counts map[string]int) {
 	a.TagTree.Set(memos.BuildTagTree(cp))
 }
 
-// ApplyLocalFilter filters the locally cached memos synchronously in <1ms (zero network round-trip).
-func (a *AppState) ApplyLocalFilter() {
+// FilteredMemos returns all locally cached memos matching the active view, tag, date, and search filters,
+// sorted identically to the timeline feed (without pagination truncation).
+func (a *AppState) FilteredMemos() []memos.Memo {
 	view := a.ActiveView.Peek()
 	tag := a.ActiveTag.Peek()
 	date := a.SelectedDate.Peek()
 	focused := a.FocusedMemoID.Peek()
 	query := strings.ToLower(strings.TrimSpace(a.SearchQuery.Peek()))
-	limit := a.VisibleLimit.Peek()
-	if limit <= 0 {
-		limit = defaultVisiblePage
-	}
 
 	a.mu.RLock()
 	var source []memos.Memo
@@ -512,7 +521,16 @@ func (a *AppState) ApplyLocalFilter() {
 		}
 		return ti.Before(tj)
 	})
+	return filtered
+}
 
+// ApplyLocalFilter filters the locally cached memos synchronously in <1ms (zero network round-trip).
+func (a *AppState) ApplyLocalFilter() {
+	limit := a.VisibleLimit.Peek()
+	if limit <= 0 {
+		limit = defaultVisiblePage
+	}
+	filtered := a.FilteredMemos()
 	a.TotalMatched.Set(len(filtered))
 	if len(filtered) > limit {
 		filtered = filtered[:limit]

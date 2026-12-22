@@ -58,6 +58,9 @@ func buildMemoMenu(state *AppState, m memos.Memo) func(menu *ui.Menu) {
 			state.EditingMemoID.Set(m.Name)
 			state.EditingDraft.Set(m.Content)
 		})
+		menu.Item("批量选择此笔记").OnClick(func() {
+			state.EnterBatchMode(m.Name)
+		})
 		menu.Separator()
 		menu.Item("复制 Markdown").OnClick(func() {
 			state.CopyText(m.Content, "已复制 Markdown 内容")
@@ -209,7 +212,14 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 	menuBuilder := buildMemoMenu(state, m)
 
 	enterEditOnDoubleClick := func(ev ui.PointerEvent) {
-		if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks >= 2 && state.EditingMemoID.Peek() != m.Name {
+		if ev.Kind != ui.PointerPress || ev.Button != 0 {
+			return
+		}
+		if state.BatchMode.Peek() {
+			state.ToggleBatchSelect(m.Name)
+			return
+		}
+		if ev.Clicks >= 2 && state.EditingMemoID.Peek() != m.Name {
 			state.EditingMemoID.Set(m.Name)
 			state.EditingDraft.Set(m.Content)
 		}
@@ -224,7 +234,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 	card.ContextMenu(menuBuilder)
 	card.OnPointer(enterEditOnDoubleClick)
 	card.Children(func() {
-		// Header: date label + pin/visibility indicators + expand reading button + ⋯ menu
+		// Header: batch checkbox (when in batch mode) + date label + pin/visibility indicators + actions
 		ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			ui.Dynamic(func() {
 				uiSize := float32(state.UIFontSize.Get())
@@ -232,10 +242,46 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 				if metaSize < 11 {
 					metaSize = 11
 				}
+				batchMode := state.BatchMode.Get()
+				selected := batchMode && state.BatchSelected.Get()[m.Name]
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+					if batchMode {
+						cbBg := colorCanvas
+						cbBorder := colorBorderHover
+						if selected {
+							cbBg = colorAccent
+							cbBorder = colorAccent
+						}
+						ui.ButtonBase().Style(
+							s.Width(18),
+							s.Height(18),
+							s.Radius(5),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(cbBg),
+							s.BorderWidth(1.5),
+							s.BorderColor(cbBorder),
+						).Label("选择此笔记").OnClick(func() {
+							state.ToggleBatchSelect(m.Name)
+						}).Children(func() {
+							if selected {
+								ui.Icon(iconCheck).Style(s.Width(12), s.Height(12), s.TextColor(colorAccentText))
+							}
+						})
+					}
 					tEl := ui.Text(dateLabel).Style(s.FontSize(metaSize), s.TextColor(colorTextMuted))
 					if fullTS != "" {
 						tEl.Tooltip(fullTS)
+					}
+					if selected {
+						ui.Text("已选").Style(
+							s.FontSize(metaSize-1),
+							s.FontWeight(s.Medium),
+							s.Padding(1, 6),
+							s.Radius(5),
+							s.Background(colorTagBg),
+							s.TextColor(colorTagText),
+						)
 					}
 					if m.Visibility != memos.VisibilityPrivate {
 						ui.Row().Style(

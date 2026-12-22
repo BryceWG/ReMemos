@@ -35,6 +35,7 @@ func RenderMainView(state *AppState, onPickFile func()) {
 	ui.Shortcut(ui.Cmd, ui.KeyJ, func() { appendSnippetInline(state.ActiveEditorDraft(), "#") })
 	ui.Shortcut(ui.Cmd, ui.KeyP, func() { state.ToggleComposerPreview() })
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyF, func() { state.ComposerFocus.Set(!state.ComposerFocus.Peek()) })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyM, func() { state.ToggleBatchMode() })
 	ui.Shortcut(ui.Cmd, ui.Key1, func() { state.PageMode.Set(PageTimeline) })
 	ui.Shortcut(ui.Cmd, ui.Key2, func() { state.OpenCalendar() })
 	ui.Shortcut(ui.Cmd, ui.Key3, func() { state.OpenAttachments() })
@@ -43,6 +44,8 @@ func RenderMainView(state *AppState, onPickFile func()) {
 		switch {
 		case state.LightboxOpen.Peek():
 			state.CloseLightbox()
+		case state.BatchModalMode.Peek() != "":
+			state.CloseBatchModal()
 		case state.ShareMemo.Peek() != nil:
 			state.CloseShareModal()
 		case state.AITagModalOpen.Peek():
@@ -55,6 +58,8 @@ func RenderMainView(state *AppState, onPickFile func()) {
 			state.EditingMemoID.Set("")
 		case state.ShowSearch.Peek():
 			state.ShowSearch.Set(false)
+		case state.BatchMode.Peek():
+			state.ExitBatchMode()
 		}
 	})
 	ui.Shortcut(0, ui.KeyLeft, func() {
@@ -139,6 +144,11 @@ func RenderMainView(state *AppState, onPickFile func()) {
 		// Layer 6: Styled Share Card export modal
 		ui.Show(func() bool { return state.ShareMemo.Get() != nil }, func() {
 			renderShareModal(state)
+		})
+
+		// Layer 6.5: Batch Management modals (Tags / Delete Confirmation)
+		ui.Show(func() bool { return state.BatchModalMode.Get() != "" }, func() {
+			renderBatchModalOverlay(state)
 		})
 
 		// Layer 7: In-app full-screen Image Lightbox overlay (always topmost)
@@ -505,13 +515,12 @@ func renderSidebar(state *AppState) {
 			})
 		})
 
-		// Second Tool Strip matching Memos Web:
-		// Timeline active: [|\ 时间线 ⌄] (layout/sort popover)  📅  ☑  📎  🔍
-		// Calendar active: |\  [📅 日历]  ☑  📎  🔍
+		// Second Tool Strip:
+		// Timeline active: [|\ 时间线 ⌄] (layout/sort popover)  📅  📎   🗂  🔍
+		// Calendar active: |\  [📅 日历]  📎   🗂  🔍
 		ui.Dynamic(func() {
 			uiSize := float32(state.UIFontSize.Get())
 			pageMode := state.PageMode.Get()
-			activeView := state.ActiveView.Get()
 			showSearch := state.ShowSearch.Get()
 
 			ui.Row().Style(
@@ -519,91 +528,84 @@ func renderSidebar(state *AppState) {
 				s.Padding(2, 14, 10, 14),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
-				s.Gap(4),
 			).Children(func() {
-				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-					// Timeline button (expands with ⌄ Display Settings popover when on Timeline)
-					if pageMode == PageTimeline {
-						tlBtn := ui.ButtonBase().Style(
-							s.Gap(5),
-							s.Padding(5, 9),
-							s.Radius(8),
-							s.Align(s.Center),
-							s.Justify(s.Start),
-							s.Background(colorSubtleBg),
-							s.TextColor(colorText),
-							s.Hover(s.Background(colorSubtleHover)),
-						).Tooltip("时间线显示与排序设置").OnClick(func() {
-							tlPopoverOpen.Set(!tlPopoverOpen.Peek())
-						}).Children(func() {
-							ui.Icon(iconTimeline).Style(s.Width(14), s.Height(14), s.TextColor(colorTextMuted))
-							ui.Text("时间线").Style(s.FontSize(uiSize), s.FontWeight(s.Medium))
-							ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(colorTextMuted))
-						})
-						ui.Popover(tlBtn, tlPopoverOpen, func(panel ui.Element) {
-							renderTimelineDisplayPopover(state, tlPopoverOpen)
-						}, ui.Placement{Align: s.Start})
-					} else {
-						ui.ButtonBase().Style(styleIconButton).Label("时间线").Tooltip("切换到时间线").OnClick(func() {
-							state.PageMode.Set(PageTimeline)
-						}).Children(func() {
-							ui.Icon(iconTimeline).Style(s.Width(15), s.Height(15))
-						})
-					}
-
-					// Calendar button (expands into [📅 日历] pill when on Calendar page)
-					if pageMode == PageCalendar {
-						ui.ButtonBase().Style(
-							s.Gap(5),
-							s.Padding(5, 9),
-							s.Radius(8),
-							s.Align(s.Center),
-							s.Background(colorSubtleBg),
-							s.TextColor(colorText),
-							s.Hover(s.Background(colorSubtleHover)),
-						).Label("日历").Tooltip("点击回到时间线").OnClick(func() {
-							state.PageMode.Set(PageTimeline)
-						}).Children(func() {
-							ui.Icon(iconCalendar).Style(s.Width(14), s.Height(14), s.TextColor(colorText))
-							ui.Text("日历").Style(s.FontSize(uiSize), s.FontWeight(s.Medium))
-						})
-					} else {
-						ui.ButtonBase().Style(styleIconButton).Label("日历视图").Tooltip("月历视图 (" + ui.ShortcutText(ui.Cmd, ui.Key2) + ")").OnClick(func() {
-							state.OpenCalendar()
-						}).Children(func() {
-							ui.Icon(iconCalendar).Style(s.Width(15), s.Height(15))
-						})
-					}
-
-					// Unfinished tasks quick button
-					taskStyle := styleIconButton
-					if pageMode == PageTimeline && activeView == ViewTasks {
-						taskStyle = s.Of(styleIconButton, s.Background(colorTagBg), s.TextColor(colorTagText))
-					}
-					ui.ButtonBase().Style(taskStyle).Label("未完成待办").Tooltip("未完成待办").OnClick(func() {
-						if state.ActiveView.Peek() == ViewTasks && state.PageMode.Peek() == PageTimeline {
-							state.SelectView(ViewAll)
-						} else {
-							state.SelectView(ViewTasks)
-						}
+				// Timeline button (expands with ⌄ Display Settings popover when on Timeline)
+				if pageMode == PageTimeline {
+					tlBtn := ui.ButtonBase().Style(
+						s.Gap(5),
+						s.Padding(5, 9),
+						s.Radius(8),
+						s.Align(s.Center),
+						s.Justify(s.Start),
+						s.Background(colorSubtleBg),
+						s.TextColor(colorText),
+						s.Hover(s.Background(colorSubtleHover)),
+					).Tooltip("时间线显示与排序设置").OnClick(func() {
+						tlPopoverOpen.Set(!tlPopoverOpen.Peek())
 					}).Children(func() {
-						ui.Icon(iconListChecks).Style(s.Width(15), s.Height(15))
+						ui.Icon(iconTimeline).Style(s.Width(14), s.Height(14), s.TextColor(colorTextMuted))
+						ui.Text("时间线").Style(s.FontSize(uiSize), s.FontWeight(s.Medium))
+						ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(colorTextMuted))
 					})
-
-					// Attachments Gallery button
-					attStyle := styleIconButton
-					if pageMode == PageAttachments {
-						attStyle = s.Of(styleIconButton, s.Background(colorTagBg), s.TextColor(colorTagText))
-					}
-					ui.ButtonBase().Style(attStyle).Label("附件库").Tooltip("附件库 (" + ui.ShortcutText(ui.Cmd, ui.Key3) + ")").OnClick(func() {
-						if state.PageMode.Peek() == PageAttachments {
-							state.PageMode.Set(PageTimeline)
-						} else {
-							state.OpenAttachments()
-						}
+					ui.Popover(tlBtn, tlPopoverOpen, func(panel ui.Element) {
+						renderTimelineDisplayPopover(state, tlPopoverOpen)
+					}, ui.Placement{Align: s.Start})
+				} else {
+					ui.ButtonBase().Style(styleIconButton).Label("时间线").Tooltip("切换到时间线").OnClick(func() {
+						state.PageMode.Set(PageTimeline)
 					}).Children(func() {
-						ui.Icon(iconPaperclip).Style(s.Width(15), s.Height(15))
+						ui.Icon(iconTimeline).Style(s.Width(15), s.Height(15))
 					})
+				}
+
+				// Calendar button (expands into [📅 日历] pill when on Calendar page)
+				if pageMode == PageCalendar {
+					ui.ButtonBase().Style(
+						s.Gap(5),
+						s.Padding(5, 9),
+						s.Radius(8),
+						s.Align(s.Center),
+						s.Background(colorSubtleBg),
+						s.TextColor(colorText),
+						s.Hover(s.Background(colorSubtleHover)),
+					).Label("日历").Tooltip("点击回到时间线").OnClick(func() {
+						state.PageMode.Set(PageTimeline)
+					}).Children(func() {
+						ui.Icon(iconCalendar).Style(s.Width(14), s.Height(14), s.TextColor(colorText))
+						ui.Text("日历").Style(s.FontSize(uiSize), s.FontWeight(s.Medium))
+					})
+				} else {
+					ui.ButtonBase().Style(styleIconButton).Label("日历视图").Tooltip("月历视图 (" + ui.ShortcutText(ui.Cmd, ui.Key2) + ")").OnClick(func() {
+						state.OpenCalendar()
+					}).Children(func() {
+						ui.Icon(iconCalendar).Style(s.Width(15), s.Height(15))
+					})
+				}
+
+				// Attachments Gallery button
+				attStyle := styleIconButton
+				if pageMode == PageAttachments {
+					attStyle = s.Of(styleIconButton, s.Background(colorTagBg), s.TextColor(colorTagText))
+				}
+				ui.ButtonBase().Style(attStyle).Label("附件库").Tooltip("附件库 (" + ui.ShortcutText(ui.Cmd, ui.Key3) + ")").OnClick(func() {
+					if state.PageMode.Peek() == PageAttachments {
+						state.PageMode.Set(PageTimeline)
+					} else {
+						state.OpenAttachments()
+					}
+				}).Children(func() {
+					ui.Icon(iconPaperclip).Style(s.Width(15), s.Height(15))
+				})
+
+				// Batch management mode toggle button
+				batchStyle := styleIconButton
+				if state.BatchMode.Get() {
+					batchStyle = s.Of(styleIconButton, s.Background(colorTagBg), s.TextColor(colorTagText))
+				}
+				ui.ButtonBase().Style(batchStyle).Label("批量管理").Tooltip("批量管理笔记 (" + ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyM) + ")").OnClick(func() {
+					state.ToggleBatchMode()
+				}).Children(func() {
+					ui.Icon(iconLayers).Style(s.Width(15), s.Height(15))
 				})
 
 				// Search toggle button
@@ -1733,12 +1735,15 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 						})
 					})
 
-					// Composer card (visible when not viewing archived or a single focused memo)
+					// Composer card (visible when not in batch mode, archived view, or a single focused memo)
 					ui.Show(func() bool {
-						return state.ActiveView.Get() != ViewArchived && state.FocusedMemoID.Get() == ""
+						return !state.BatchMode.Get() && state.ActiveView.Get() != ViewArchived && state.FocusedMemoID.Get() == ""
 					}, func() {
 						renderComposer(state, onPickFile)
 					})
+
+					// Batch management toolbar (visible when BatchMode is active)
+					renderBatchToolbar(state)
 
 					// Active filter chips bar
 					renderActiveFiltersBar(state)
@@ -1901,6 +1906,11 @@ func renderActiveFiltersBar(state *AppState) {
 				ui.Button("全部清除").Style(styleGhostButton, s.FontSize(uiSize-1)).OnClick(func() {
 					state.ClearFilters()
 				})
+				if !state.BatchMode.Get() {
+					ui.Button("批量管理结果").Style(styleGhostButton, s.FontSize(uiSize-1), s.TextColor(colorTagText)).OnClick(func() {
+						state.EnterBatchMode("")
+					})
+				}
 			})
 		})
 	})
