@@ -29,7 +29,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Read version.json
         id: read
@@ -53,7 +53,7 @@ jobs:
         run: |
           TAG="${{ steps.read.outputs.tag }}"
           FORCE="${{ inputs.force || 'false' }}"
-          if git rev-parse "$TAG" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
             echo "Tag $TAG already exists; skipping release."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
           else
@@ -65,9 +65,6 @@ jobs:
     needs: check-version
     if: needs.check-version.outputs.should_release == 'true'
     runs-on: macos-latest
-    strategy:
-      matrix:
-        arch: [arm64, amd64]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -76,32 +73,32 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: true
 
-      - name: Build macOS binary (${{ matrix.arch }})
+      - name: Build & package macOS bundles (arm64 + amd64)
         env:
           GOOS: darwin
-          GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: "0"
           VERSION: ${{ needs.check-version.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           mkdir -p dist
-          go build -trimpath \
-            -ldflags "-s -w -X rememos/internal/version.Version=${VERSION} -X rememos/internal/version.Repo=${{ github.repository }}" \
-            -o dist/ReMemos .
+          for ARCH in arm64 amd64; do
+            echo "::group::Building macOS ${ARCH}"
+            APP="dist/ReMemos.app"
+            rm -rf "$APP" dist/ReMemos
 
-      - name: Package ReMemos.app bundle (${{ matrix.arch }})
-        env:
-          VERSION: ${{ needs.check-version.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-        run: |
-          APP="dist/ReMemos.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp dist/ReMemos "$APP/Contents/MacOS/ReMemos"
-          chmod +x "$APP/Contents/MacOS/ReMemos"
-          if [ -f assets/appicon.icns ]; then
-            cp assets/appicon.icns "$APP/Contents/Resources/appicon.icns"
-          fi
-          cat > "$APP/Contents/Info.plist" <<EOF
+            GOARCH="$ARCH" go build -trimpath \
+              -ldflags "-s -w -X rememos/internal/version.Version=${VERSION} -X rememos/internal/version.Repo=${REPO}" \
+              -o dist/ReMemos .
+
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+            cp dist/ReMemos "$APP/Contents/MacOS/ReMemos"
+            chmod +x "$APP/Contents/MacOS/ReMemos"
+            if [ -f assets/appicon.icns ]; then
+              cp assets/appicon.icns "$APP/Contents/Resources/appicon.icns"
+            fi
+            cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -121,20 +118,22 @@ jobs:
           </dict>
           </plist>
           EOF
-          # Ad-hoc sign so Apple Silicon launches cleanly without malformed signature errors
-          codesign --force --deep --sign - "$APP"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/ReMemos-${VERSION}-macos-${ARCH}.zip"
+            # Ad-hoc sign so Apple Silicon launches cleanly without malformed signature errors
+            codesign --force --deep --sign - "$APP"
+            ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/ReMemos-${VERSION}-macos-${ARCH}.zip"
+            echo "::endgroup::"
+          done
 
-      - name: Upload macOS artifact
+      - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rememos-macos-${{ matrix.arch }}
+          name: rememos-macos
           path: dist/ReMemos-*.zip
 
   build-windows:
     needs: check-version
     if: needs.check-version.outputs.should_release == 'true'
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -143,20 +142,21 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: true
 
-      - name: Build Windows amd64 binary
-        shell: pwsh
+      - name: Cross-compile Windows amd64 binary
         env:
           GOOS: windows
           GOARCH: amd64
           CGO_ENABLED: "0"
           VERSION: ${{ needs.check-version.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          go build -trimpath `
-            -ldflags "-s -w -H=windowsgui -X rememos/internal/version.Version=$env:VERSION -X rememos/internal/version.Repo=${{ github.repository }}" `
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags "-s -w -H=windowsgui -X rememos/internal/version.Version=${VERSION} -X rememos/internal/version.Repo=${REPO}" \
             -o dist/ReMemos.exe .
-          Compress-Archive -Path dist/ReMemos.exe -DestinationPath "dist/ReMemos-$env:VERSION-windows-amd64.zip" -Force
+          zip -j "dist/ReMemos-${VERSION}-windows-amd64.zip" dist/ReMemos.exe
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -171,6 +171,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
