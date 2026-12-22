@@ -40,11 +40,21 @@ type Client struct {
 
 // NewClient creates a new Memos API client.
 func NewClient(serverURL, token string) *Client {
+	baseURL := normalizeBaseURL(serverURL)
 	return &Client{
-		baseURL: normalizeBaseURL(serverURL),
+		baseURL: baseURL,
 		token:   strings.TrimSpace(token),
 		httpClient: &http.Client{
 			Timeout: 20 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return fmt.Errorf("stopped after 10 redirects")
+				}
+				if !sameServerOrigin(baseURL, req.URL) {
+					req.Header.Del("Authorization")
+				}
+				return nil
+			},
 		},
 	}
 }
@@ -169,7 +179,7 @@ func (c *Client) ListMemos(ctx context.Context, opts ListMemosOptions) (*ListMem
 		filters = append(filters, "has_incomplete_tasks == true")
 	}
 	if opts.HasAttachments {
-		filters = append(filters, "has_link == true || size(attachments) > 0")
+		filters = append(filters, "(has_link == true || size(attachments) > 0)")
 	}
 	if opts.Date != "" {
 		if dayStart, err := time.ParseInLocation("2006-01-02", opts.Date, time.Local); err == nil {
@@ -260,7 +270,8 @@ func (c *Client) UploadAttachmentFile(ctx context.Context, filePath string) (*At
 	return &out, nil
 }
 
-// DownloadBytes downloads an attachment or avatar URL with the client's auth header.
+// DownloadBytes downloads an attachment or avatar URL, attaching the client's
+// auth header only when the target matches the configured Memos server origin.
 func (c *Client) DownloadBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	if strings.TrimSpace(rawURL) == "" {
 		return nil, fmt.Errorf("空链接")
@@ -269,7 +280,7 @@ func (c *Client) DownloadBytes(ctx context.Context, rawURL string) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	if c.token != "" {
+	if c.token != "" && sameServerOrigin(c.baseURL, req.URL) {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	resp, err := c.httpClient.Do(req)
@@ -281,6 +292,46 @@ func (c *Client) DownloadBytes(ctx context.Context, rawURL string) ([]byte, erro
 		return nil, &APIError{StatusCode: resp.StatusCode, Message: resp.Status}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+}
+
+func sameServerOrigin(baseRaw string, target *url.URL) bool {
+	if baseRaw == "" || target == nil || target.Host == "" {
+		return false
+	}
+	base, err := url.Parse(baseRaw)
+	if err != nil || base.Host == "" {
+		return false
+	}
+	if !strings.EqualFold(base.Scheme, target.Scheme) {
+		return false
+	}
+	if !strings.EqualFold(base.Hostname(), target.Hostname()) {
+		return false
+	}
+	if normalizedPort(base) != normalizedPort(target) {
+		return false
+	}
+	if base.Path != "" {
+		bp := strings.TrimRight(base.Path, "/")
+		if target.Path != bp && !strings.HasPrefix(target.Path, bp+"/") {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizedPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -135,5 +136,195 @@ func TestBuildTagTreeHierarchy(t *testing.T) {
 	grand := tree[1].Children[0].Children
 	if len(grand) != 1 || grand[0].FullPath != "个人/文章/技术" || grand[0].Count != 3 {
 		t.Fatalf("unexpected grandchild under 个人/文章: %+v", grand)
+	}
+}
+
+func makeTestURL(scheme, host, path string) string {
+	return (&url.URL{Scheme: scheme, Host: host, Path: path}).String()
+}
+
+func TestListMemosHasAttachmentsFilterGrouping(t *testing.T) {
+	var gotFilter string
+	client := NewClient(makeTestURL("https", "memos.local", ""), "memos_pat_test")
+	client.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotFilter = r.URL.Query().Get("filter")
+			return jsonResponse(http.StatusOK, ListMemosResponse{}), nil
+		}),
+	}
+
+	_, err := client.ListMemos(context.Background(), ListMemosOptions{
+		Tag:            "work",
+		HasAttachments: true,
+		Date:           "2026-12-22",
+	})
+	if err != nil {
+		t.Fatalf("ListMemos failed: %v", err)
+	}
+
+	wantSub := `parent == null && tag in ["work"] && (has_link == true || size(attachments) > 0) && display_time >= `
+	if !strings.HasPrefix(gotFilter, wantSub) {
+		t.Fatalf("expected parenthesized attachment filter, got: %q", gotFilter)
+	}
+}
+
+func TestDownloadBytesAuthOriginGuard(t *testing.T) {
+	cases := []struct {
+		name         string
+		baseScheme   string
+		baseHost     string
+		basePath     string
+		targetScheme string
+		targetHost   string
+		targetPath   string
+		wantAuth     bool
+	}{
+		{
+			name:         "same origin attachment",
+			baseScheme:   "https",
+			baseHost:     "memos.local",
+			targetScheme: "https",
+			targetHost:   "memos.local",
+			targetPath:   "/file/attachments/1/a.png",
+			wantAuth:     true,
+		},
+		{
+			name:         "same origin explicit default port",
+			baseScheme:   "https",
+			baseHost:     "memos.local:443",
+			targetScheme: "https",
+			targetHost:   "memos.local",
+			targetPath:   "/file/attachments/1/a.png",
+			wantAuth:     true,
+		},
+		{
+			name:         "external third-party host",
+			baseScheme:   "https",
+			baseHost:     "memos.local",
+			targetScheme: "https",
+			targetHost:   "cdn.other.local",
+			targetPath:   "/bucket/a.png",
+			wantAuth:     false,
+		},
+		{
+			name:         "subdomain must not receive token",
+			baseScheme:   "https",
+			baseHost:     "memos.local",
+			targetScheme: "https",
+			targetHost:   "r2.memos.local",
+			targetPath:   "/a.png",
+			wantAuth:     false,
+		},
+		{
+			name:         "scheme downgrade must not receive token",
+			baseScheme:   "https",
+			baseHost:     "memos.local",
+			targetScheme: "http",
+			targetHost:   "memos.local",
+			targetPath:   "/file/attachments/1/a.png",
+			wantAuth:     false,
+		},
+		{
+			name:         "different port must not receive token",
+			baseScheme:   "https",
+			baseHost:     "memos.local",
+			targetScheme: "https",
+			targetHost:   "memos.local:8443",
+			targetPath:   "/file/attachments/1/a.png",
+			wantAuth:     false,
+		},
+		{
+			name:         "subpath match",
+			baseScheme:   "https",
+			baseHost:     "host.local",
+			basePath:     "/memos",
+			targetScheme: "https",
+			targetHost:   "host.local",
+			targetPath:   "/memos/file/attachments/1/a.png",
+			wantAuth:     true,
+		},
+		{
+			name:         "subpath mismatch",
+			baseScheme:   "https",
+			baseHost:     "host.local",
+			basePath:     "/memos",
+			targetScheme: "https",
+			targetHost:   "host.local",
+			targetPath:   "/memos-other/a.png",
+			wantAuth:     false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAuth string
+			baseURL := makeTestURL(tc.baseScheme, tc.baseHost, tc.basePath)
+			targetURL := makeTestURL(tc.targetScheme, tc.targetHost, tc.targetPath)
+			client := NewClient(baseURL, "secret_pat")
+			client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				gotAuth = r.Header.Get("Authorization")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader("ok")),
+				}, nil
+			})
+
+			data, err := client.DownloadBytes(context.Background(), targetURL)
+			if err != nil {
+				t.Fatalf("DownloadBytes failed: %v", err)
+			}
+			if string(data) != "ok" {
+				t.Fatalf("unexpected body: %q", string(data))
+			}
+			if tc.wantAuth && gotAuth != "Bearer secret_pat" {
+				t.Fatalf("expected Authorization header, got %q", gotAuth)
+			}
+			if !tc.wantAuth && gotAuth != "" {
+				t.Fatalf("expected no Authorization header for %s, got %q", targetURL, gotAuth)
+			}
+		})
+	}
+}
+
+func TestDownloadBytesStripsAuthOnCrossOriginRedirect(t *testing.T) {
+	var firstAuth, redirectAuth string
+	client := NewClient(makeTestURL("https", "memos.local", ""), "secret_pat")
+	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "memos.local":
+			firstAuth = r.Header.Get("Authorization")
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header: http.Header{
+					"Location": []string{makeTestURL("https", "r2.memos.local", "/signed/a.png")},
+				},
+				Body: io.NopCloser(strings.NewReader("")),
+			}, nil
+		case "r2.memos.local":
+			redirectAuth = r.Header.Get("Authorization")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("img-bytes")),
+			}, nil
+		default:
+			t.Fatalf("unexpected host: %s", r.URL.Host)
+			return nil, nil
+		}
+	})
+
+	data, err := client.DownloadBytes(context.Background(), makeTestURL("https", "memos.local", "/file/attachments/1/a.png"))
+	if err != nil {
+		t.Fatalf("DownloadBytes failed: %v", err)
+	}
+	if string(data) != "img-bytes" {
+		t.Fatalf("unexpected body: %q", string(data))
+	}
+	if firstAuth != "Bearer secret_pat" {
+		t.Fatalf("expected auth on initial same-origin request, got %q", firstAuth)
+	}
+	if redirectAuth != "" {
+		t.Fatalf("expected auth to be stripped on cross-origin redirect, got %q", redirectAuth)
 	}
 }
