@@ -348,10 +348,11 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 					if edFont != "" {
 						taStyle = append(taStyle, s.Font(edFont))
 					}
-					ui.TextArea(state.EditingDraft).
+					ta := ui.TextArea(state.EditingDraft).
 						Lines(3, 14).
-						OnSubmit(func() { state.SaveEdit(m) }).
-						Style(taStyle...)
+						OnSubmit(func() { state.SaveEdit(m) })
+					ta.Style(taStyle...)
+					state.RegisterEditorTextArea(state.EditingDraft, ta)
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill), s.Wrap(true)).Children(func() {
 						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
 							ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(3, 8), s.Align(s.Center)).

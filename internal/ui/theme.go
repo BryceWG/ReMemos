@@ -36,6 +36,16 @@ var (
 	colorCalSelBg   = s.LightDark(s.Hex("#5B82B8"), s.Hex("#7BA3D6"))
 	colorCalSelText = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#111722"))
 
+	// 4-step slate-blue calendar heatmap ramp (higher memo count -> deeper blue).
+	colorCalL1Bg   = s.LightDark(s.Hex("#E3EDF8"), s.Hex("#213042"))
+	colorCalL1Text = s.LightDark(s.Hex("#355C8A"), s.Hex("#9BC0EA"))
+	colorCalL2Bg   = s.LightDark(s.Hex("#BED5EE"), s.Hex("#2D4764"))
+	colorCalL2Text = s.LightDark(s.Hex("#21436B"), s.Hex("#BAD6F5"))
+	colorCalL3Bg   = s.LightDark(s.Hex("#8CB0DB"), s.Hex("#456A94"))
+	colorCalL3Text = s.LightDark(s.Hex("#152E4D"), s.Hex("#EAF2FC"))
+	colorCalL4Bg   = s.LightDark(s.Hex("#5B82B8"), s.Hex("#7BA3D6"))
+	colorCalL4Text = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#111722"))
+
 	colorSuccess     = s.LightDark(s.Hex("#2F7D57"), s.Hex("#52B788"))
 	colorSuccessBg   = s.LightDark(s.Hex("#EAF6F0"), s.Hex("#183326"))
 	colorDanger      = s.LightDark(s.Hex("#C93B3B"), s.Hex("#F07171"))

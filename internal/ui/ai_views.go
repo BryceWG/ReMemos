@@ -283,11 +283,12 @@ func renderReadingEditMode(state *AppState, m memos.Memo, dateLabel, fullTS stri
 				if edFont != "" {
 					edAttrs = append(edAttrs, s.Font(edFont))
 				}
-				ui.TextArea(state.EditingDraft).
+				ta := ui.TextArea(state.EditingDraft).
 					Placeholder("编辑笔记内容...").
 					Lines(12, 32).
-					OnSubmit(func() { state.SaveEdit(m) }).
-					Style(edAttrs...)
+					OnSubmit(func() { state.SaveEdit(m) })
+				ta.Style(edAttrs...)
+				state.RegisterEditorTextArea(state.EditingDraft, ta)
 			})
 
 			if previewOn {
@@ -371,16 +372,16 @@ func renderEditFocusToolbar(state *AppState, m memos.Memo) {
 		).Children(func() {
 			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				toolBtn(iconCheckSq, "插入待办", "插入待办 ("+ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyL)+")", func() {
-					appendSnippet(state.EditingDraft, "- [ ] ")
+					state.InsertAtCursor(state.EditingDraft, "- [ ] ", true)
 				})
 				toolBtn(iconTag, "插入标签", "插入标签 ("+ui.ShortcutText(ui.Cmd, ui.KeyJ)+")", func() {
-					appendSnippetInline(state.EditingDraft, "#")
+					state.InsertAtCursor(state.EditingDraft, "#", false)
 				})
 				toolBtn(iconBold, "加粗", "插入加粗 ("+ui.ShortcutText(ui.Cmd, ui.KeyB)+")", func() {
-					appendSnippetInline(state.EditingDraft, "**加粗**")
+					state.InsertAtCursor(state.EditingDraft, "**加粗**", false)
 				})
 				toolBtn(iconCode, "代码块", "插入代码块 ("+ui.ShortcutText(ui.Cmd, ui.KeyE)+")", func() {
-					appendSnippet(state.EditingDraft, "```\n\n```")
+					state.InsertAtCursor(state.EditingDraft, "```\n\n```", true)
 				})
 
 				ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))

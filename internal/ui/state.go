@@ -70,8 +70,9 @@ var uncheckedTaskPattern = regexp.MustCompile(`(?m)^\s*(?:[-*+]|\d+[.)])\s+\[ \]
 // AppState holds reactive Signals powering both the main window and quick-capture panel.
 // Every background goroutine MUST marshal all signal mutations through post() onto the UI thread.
 type AppState struct {
-	mu    sync.RWMutex
-	uiCtx *ui.Context
+	mu        sync.RWMutex
+	uiCtx     *ui.Context
+	editorTAs map[*ui.Signal[string]]*ui.TextAreaElement
 
 	// Full local-first dataset for instant (<1ms) filtering, calendar lookup, and offline mode.
 	allMemos      []memos.Memo
@@ -230,6 +231,7 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 	}
 	vecStore := vectorstore.OpenDefault()
 	return &AppState{
+		editorTAs:          make(map[*ui.Signal[string]]*ui.TextAreaElement),
 		imgCache:           make(map[string]*ui.Bitmap),
 		imgSigs:            make(map[string]*ui.Signal[*ui.Bitmap]),
 		imgLoad:            make(map[string]bool),
@@ -415,7 +417,7 @@ func (a *AppState) SetMemos(items []memos.Memo) {
 			a.SetGlobalTags(tagMap)
 		}
 	}
-	a.mergeActivityFromMemos(cp)
+	a.AllActivity.Set(memos.DailyActivity(cp))
 	a.ApplyLocalFilter()
 }
 
@@ -431,22 +433,68 @@ func (a *AppState) SetArchivedMemos(items []memos.Memo) {
 	}
 }
 
-func (a *AppState) mergeActivityFromMemos(items []memos.Memo) {
-	act := memos.DailyActivity(items)
-	if len(act) == 0 {
+// RegisterEditorTextArea binds a live TextAreaElement to its backing draft signal
+// so toolbar inserts and quick-insert actions insert at the current cursor/selection.
+func (a *AppState) RegisterEditorTextArea(sig *ui.Signal[string], ta *ui.TextAreaElement) {
+	if sig == nil || ta == nil {
 		return
 	}
-	cur := a.AllActivity.Peek()
-	merged := make(map[string]int, len(cur)+len(act))
-	for k, v := range cur {
-		merged[k] = v
+	a.mu.Lock()
+	if a.editorTAs == nil {
+		a.editorTAs = make(map[*ui.Signal[string]]*ui.TextAreaElement)
 	}
-	for k, v := range act {
-		if v > merged[k] {
-			merged[k] = v
+	a.editorTAs[sig] = ta
+	a.mu.Unlock()
+}
+
+func (a *AppState) editorTextArea(sig *ui.Signal[string]) *ui.TextAreaElement {
+	if sig == nil {
+		return nil
+	}
+	a.mu.RLock()
+	ta := a.editorTAs[sig]
+	a.mu.RUnlock()
+	return ta
+}
+
+// InsertAtCursor inserts snippet at the current caret/selection of the TextArea bound to sig.
+// When block is true and the caret is not at the start of a line, a leading newline is added.
+// Falls back to appending at the end when no mounted TextArea is available.
+func (a *AppState) InsertAtCursor(sig *ui.Signal[string], snippet string, block bool) {
+	if sig == nil || snippet == "" {
+		return
+	}
+	if ta := a.editorTextArea(sig); ta != nil {
+		start, end := ta.TextSelection()
+		cur := sig.Peek()
+		runes := []rune(cur)
+		if start < 0 {
+			start = 0
+		}
+		if start > len(runes) {
+			start = len(runes)
+		}
+		if end < start {
+			end = start
+		}
+		if end > len(runes) {
+			end = len(runes)
+		}
+		insert := snippet
+		if block && start > 0 && runes[start-1] != '\n' {
+			insert = "\n" + insert
+		}
+		expected := string(runes[:start]) + insert + string(runes[end:])
+		ta.ReplaceText(start, end, insert)
+		if sig.Peek() == expected {
+			return
 		}
 	}
-	a.AllActivity.Set(merged)
+	if block {
+		appendSnippet(sig, snippet)
+	} else {
+		appendSnippetInline(sig, snippet)
+	}
 }
 
 // SetGlobalTags updates the global tag map and rebuilds the multi-level hierarchical TagTree.
@@ -976,14 +1024,9 @@ func (a *AppState) ToggleComposerPreview() {
 	_ = config.Save(cfg)
 }
 
-// InsertEditorSnippet appends a Markdown snippet into the active editor (inline or new line).
+// InsertEditorSnippet inserts a Markdown snippet at the cursor in the active editor.
 func (a *AppState) InsertEditorSnippet(snippet string, inline bool) {
-	sig := a.ActiveEditorDraft()
-	if inline {
-		appendSnippetInline(sig, snippet)
-	} else {
-		appendSnippet(sig, snippet)
-	}
+	a.InsertAtCursor(a.ActiveEditorDraft(), snippet, !inline)
 }
 
 // EffectiveUpdateURL returns the configured version.json URL, or the CI-injected default.
@@ -1388,10 +1431,10 @@ func (a *AppState) HydrateFromCache() bool {
 	} else if len(snap.Memos) > 0 {
 		a.SetGlobalTags(memos.AggregateTagMap(snap.Memos))
 	}
-	if len(snap.Activity) > 0 {
-		a.AllActivity.Set(snap.Activity)
-	} else if len(snap.Memos) > 0 {
+	if len(snap.Memos) > 0 {
 		a.AllActivity.Set(memos.DailyActivity(snap.Memos))
+	} else if len(snap.Activity) > 0 {
+		a.AllActivity.Set(snap.Activity)
 	}
 	if snap.TotalMemos > 0 {
 		a.TotalMemos.Set(snap.TotalMemos)
@@ -1509,12 +1552,8 @@ func (a *AppState) syncFromServer(manual bool) {
 			tagCounts = stats.TagCount
 		}
 		activity := memos.DailyActivity(allNormal)
-		if stats != nil && len(stats.MemoDisplayTimestamps) > 0 {
-			for k, v := range memos.DailyActivityFromTimestamps(stats.MemoDisplayTimestamps) {
-				if v > activity[k] {
-					activity[k] = v
-				}
-			}
+		if len(allNormal) == 0 && stats != nil && len(stats.MemoDisplayTimestamps) > 0 {
+			activity = memos.DailyActivityFromTimestamps(stats.MemoDisplayTimestamps)
 		}
 		totalCount := len(allNormal)
 
@@ -1664,7 +1703,7 @@ func (a *AppState) Publish(content string, fromQuick bool) {
 			a.mu.Unlock()
 
 			a.SetGlobalTags(memos.AggregateTagMap(allCopy))
-			a.mergeActivityFromMemos(allCopy)
+			a.AllActivity.Set(memos.DailyActivity(allCopy))
 			a.TotalMemos.Set(len(allCopy))
 			a.ApplyLocalFilter()
 			a.persistSnapshotAsync()
@@ -1832,6 +1871,8 @@ func (a *AppState) ToggleArchive(m memos.Memo) {
 			a.mu.Unlock()
 
 			a.SetGlobalTags(memos.AggregateTagMap(allCopy))
+			a.AllActivity.Set(memos.DailyActivity(allCopy))
+			a.TotalMemos.Set(len(allCopy))
 			a.ApplyLocalFilter()
 			a.persistSnapshotAsync()
 			if next == memos.StateArchived {
@@ -1864,6 +1905,7 @@ func (a *AppState) Delete(m memos.Memo) {
 			a.mu.Unlock()
 
 			a.SetGlobalTags(memos.AggregateTagMap(allCopy))
+			a.AllActivity.Set(memos.DailyActivity(allCopy))
 			a.TotalMemos.Set(len(allCopy))
 			a.ApplyLocalFilter()
 			a.persistSnapshotAsync()

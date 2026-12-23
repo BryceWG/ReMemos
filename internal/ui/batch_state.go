@@ -376,6 +376,7 @@ func (a *AppState) applyBatchOutcomes(label string, contentChanged bool, outcome
 		a.BatchSelected.Set(nextSel)
 
 		a.SetGlobalTags(memos.AggregateTagMap(allCopy))
+		a.AllActivity.Set(memos.DailyActivity(allCopy))
 		a.TotalMemos.Set(len(allCopy))
 		a.ApplyLocalFilter()
 		a.persistSnapshotAsync()

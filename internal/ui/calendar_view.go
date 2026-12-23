@@ -133,7 +133,11 @@ func renderCalendarView(state *AppState) {
 									cellBg = colorCanvas
 								}
 								if isSelected {
-									cellBg = colorCalHasBg
+									if len(dayMemos) > 0 {
+										cellBg = colorCalHasBg
+									} else {
+										cellBg = colorSubtleBg
+									}
 								}
 
 								dk := dateKey

@@ -103,7 +103,7 @@ func (a *AppState) InsertCurrentWeather(target *ui.Signal[string]) {
 			}
 			snippet := w.FormatDiary()
 			if snippet != "" {
-				appendSnippetInline(target, snippet)
+				a.InsertAtCursor(target, snippet, false)
 				a.Toast("已插入天气：" + snippet)
 			}
 		})
@@ -193,7 +193,7 @@ func renderQuickInsertPopover(state *AppState, target *ui.Signal[string], openSi
 				// Date quick insert
 				ui.ButtonBase().Style(rowBtnStyle).OnClick(func() {
 					openSig.Set(false)
-					appendSnippetInline(target, "📅 "+dateStr)
+					state.InsertAtCursor(target, "📅 "+dateStr, false)
 				}).Children(func() {
 					ui.Text("📅 插入日期").Style(s.FontSize(uiSize), s.TextColor(colorText))
 					ui.Text(dateStr).Style(s.FontSize(metaSize), s.TextColor(colorTextFaint))
@@ -202,7 +202,7 @@ func renderQuickInsertPopover(state *AppState, target *ui.Signal[string], openSi
 				// Date + time quick insert
 				ui.ButtonBase().Style(rowBtnStyle).OnClick(func() {
 					openSig.Set(false)
-					appendSnippetInline(target, "🕒 "+dateTimeStr)
+					state.InsertAtCursor(target, "🕒 "+dateTimeStr, false)
 				}).Children(func() {
 					ui.Text("🕒 插入日期与时间").Style(s.FontSize(uiSize), s.TextColor(colorText))
 					ui.Text(now.Format("15:04")).Style(s.FontSize(metaSize), s.TextColor(colorTextFaint))
@@ -232,7 +232,7 @@ func renderQuickInsertPopover(state *AppState, target *ui.Signal[string], openSi
 							s.Padding(4, 9),
 						).OnClick(func() {
 							openSig.Set(false)
-							appendSnippetInline(target, text)
+							state.InsertAtCursor(target, text, false)
 						})
 					}
 				})
