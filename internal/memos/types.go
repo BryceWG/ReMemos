@@ -41,6 +41,20 @@ func (a Attachment) IsImage() bool {
 	return strings.HasPrefix(strings.ToLower(a.Type), "image/")
 }
 
+// IsVideo reports whether the attachment is a video file by MIME type or common extension.
+func (a Attachment) IsVideo() bool {
+	if strings.HasPrefix(strings.ToLower(a.Type), "video/") {
+		return true
+	}
+	lower := strings.ToLower(a.Filename)
+	for _, ext := range []string{".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ogv", ".wmv", ".flv"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 // Memo represents a single Memos entry returned by /api/memos.
 type Memo struct {
 	Name         string       `json:"name"` // e.g. "memos/abc123"

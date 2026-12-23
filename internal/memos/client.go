@@ -45,7 +45,7 @@ func NewClient(serverURL, token string) *Client {
 		baseURL: baseURL,
 		token:   strings.TrimSpace(token),
 		httpClient: &http.Client{
-			Timeout: 20 * time.Second,
+			Timeout: 120 * time.Second,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 10 {
 					return fmt.Errorf("stopped after 10 redirects")
@@ -249,6 +249,12 @@ func (c *Client) DeleteMemo(ctx context.Context, name string) error {
 
 // UploadAttachmentFile reads a local file and uploads it to POST /api/attachments.
 func (c *Client) UploadAttachmentFile(ctx context.Context, filePath string) (*Attachment, error) {
+	return c.UploadAttachmentFileForMemo(ctx, filePath, "")
+}
+
+// UploadAttachmentFileForMemo reads a local file and uploads it to POST /api/attachments,
+// optionally binding it directly to an existing memo resource name.
+func (c *Client) UploadAttachmentFileForMemo(ctx context.Context, filePath, memoName string) (*Attachment, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, err
@@ -258,10 +264,27 @@ func (c *Client) UploadAttachmentFile(ctx context.Context, filePath string) (*At
 	if mediaType == "" {
 		mediaType = http.DetectContentType(data)
 	}
+	return c.UploadAttachmentBytes(ctx, filepath.Base(filePath), mediaType, data, memoName)
+}
+
+// UploadAttachmentBytes uploads raw attachment bytes to POST /api/attachments,
+// optionally binding it directly to an existing memo resource name.
+func (c *Client) UploadAttachmentBytes(ctx context.Context, filename, mediaType string, data []byte, memoName string) (*Attachment, error) {
+	if len(data) == 0 {
+		return nil, fmt.Errorf("附件内容为空")
+	}
+	filename = strings.TrimSpace(filename)
+	if filename == "" {
+		filename = "attachment.bin"
+	}
+	if strings.TrimSpace(mediaType) == "" {
+		mediaType = http.DetectContentType(data)
+	}
 	payload := UploadAttachmentRequest{
-		Filename: filepath.Base(filePath),
+		Filename: filename,
 		Type:     mediaType,
 		Content:  base64.StdEncoding.EncodeToString(data),
+		Memo:     strings.TrimSpace(memoName),
 	}
 	var out Attachment
 	if err := c.doJSON(ctx, http.MethodPost, "/api/attachments", payload, &out); err != nil {
