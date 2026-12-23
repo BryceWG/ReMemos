@@ -45,6 +45,9 @@ func main() {
 			if mainWin == nil {
 				return
 			}
+			if mainWin.IsMinimized() {
+				mainWin.Restore()
+			}
 			mainWin.Show()
 			mainWin.Focus()
 		}
@@ -63,6 +66,13 @@ func main() {
 					}),
 				})
 				_ = quickWin.SetIcon(rememosui.AppIconPNG())
+				quickWin.OnClose(func(e *mygo.CloseEvent) {
+					if e.Quitting {
+						return
+					}
+					e.PreventDefault()
+					quickWin.Hide()
+				})
 				quickWin.Focus()
 				return
 			}
@@ -147,6 +157,29 @@ func main() {
 		})
 		_ = mainWin.SetIcon(rememosui.AppIconPNG())
 
+		// Closing the main window hides it to the menu bar / system tray instead of quitting.
+		// Explicit quits (Cmd+Q, menu bar / tray Quit, Dock Quit, OS shutdown) set e.Quitting = true.
+		mainWin.OnClose(func(e *mygo.CloseEvent) {
+			if e.Quitting {
+				return
+			}
+			e.PreventDefault()
+			if mainWin.IsFullScreen() {
+				mainWin.SetFullScreen(false)
+			}
+			mainWin.Hide()
+		})
+
+		mygo.App.OnWindowAllClosed(func() {
+			// Keep running in the menu bar / system tray until explicitly quit.
+		})
+
+		mygo.App.OnActivate(func(hasVisibleWindows bool) {
+			if !hasVisibleWindows {
+				showMain()
+			}
+		})
+
 		mainWin.OnFileDrop(func(e *mygo.FileDropEvent) {
 			for _, p := range e.Paths {
 				state.UploadAttachment(p)
@@ -181,34 +214,43 @@ func main() {
 			})
 		}
 
+		fileSubmenu := []*mygo.MenuItem{
+			{Label: "快速记录", Click: func(*mygo.MenuItem, *mygo.Window) { toggleQuick() }},
+			{Label: "聚焦写作", Accelerator: "CmdOrCtrl+Shift+F", Click: func(*mygo.MenuItem, *mygo.Window) { openFocusComposer() }},
+			{Label: "上传图片 / 附件...", Accelerator: "CmdOrCtrl+U", Click: func(*mygo.MenuItem, *mygo.Window) {
+				showMain()
+				pickFile()
+			}},
+			mygo.Separator(),
+			{Label: "立即同步云端", Accelerator: "CmdOrCtrl+R", Click: func(*mygo.MenuItem, *mygo.Window) {
+				showMain()
+				state.ManualRefresh()
+			}},
+			{Label: "打开网页端 Memos", Click: func(*mygo.MenuItem, *mygo.Window) { openWebMemos() }},
+			mygo.Separator(),
+			{Label: "偏好设置...", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
+				showMain()
+				state.OpenSettings(rememosui.TabAccount)
+			}},
+			{Label: "检查更新...", Click: func(*mygo.MenuItem, *mygo.Window) {
+				showMain()
+				state.CheckForUpdates(true)
+			}},
+			mygo.Separator(),
+			{Role: mygo.RoleClose},
+		}
+		if runtime.GOOS != "darwin" {
+			fileSubmenu = append(fileSubmenu, &mygo.MenuItem{
+				Label:       "退出 ReMemos",
+				Accelerator: "Ctrl+Q",
+				Click:       func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
+			})
+		}
+
 		appMenuItems = append(appMenuItems,
 			&mygo.MenuItem{
-				Label: "笔记",
-				Submenu: []*mygo.MenuItem{
-					{Label: "快速记录", Click: func(*mygo.MenuItem, *mygo.Window) { toggleQuick() }},
-					{Label: "聚焦写作", Accelerator: "CmdOrCtrl+Shift+F", Click: func(*mygo.MenuItem, *mygo.Window) { openFocusComposer() }},
-					{Label: "上传图片 / 附件...", Accelerator: "CmdOrCtrl+U", Click: func(*mygo.MenuItem, *mygo.Window) {
-						showMain()
-						pickFile()
-					}},
-					mygo.Separator(),
-					{Label: "立即同步云端", Accelerator: "CmdOrCtrl+R", Click: func(*mygo.MenuItem, *mygo.Window) {
-						showMain()
-						state.ManualRefresh()
-					}},
-					{Label: "打开网页端 Memos", Click: func(*mygo.MenuItem, *mygo.Window) { openWebMemos() }},
-					mygo.Separator(),
-					{Label: "偏好设置...", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
-						showMain()
-						state.OpenSettings(rememosui.TabAccount)
-					}},
-					{Label: "检查更新...", Click: func(*mygo.MenuItem, *mygo.Window) {
-						showMain()
-						state.CheckForUpdates(true)
-					}},
-					mygo.Separator(),
-					{Role: mygo.RoleClose},
-				},
+				Label:   "笔记",
+				Submenu: fileSubmenu,
 			},
 			&mygo.MenuItem{
 				Label: "编辑",
