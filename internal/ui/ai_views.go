@@ -136,7 +136,7 @@ func renderReadingViewMode(state *AppState, m memos.Memo, dateLabel, fullTS stri
 						ui.Text("分享图片").Style(s.FontSize(uiSize - 1))
 					})
 				ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(4, 9), s.Align(s.Center)).
-					Tooltip("让 AI 参考已有标签生成标签建议").
+					Tooltip("AI 标签").
 					OnClick(func() {
 						mm := m
 						state.RequestAITagSuggestions(&mm)
@@ -318,6 +318,8 @@ func renderReadingEditMode(state *AppState, m memos.Memo, dateLabel, fullTS stri
 }
 
 func renderEditFocusToolbar(state *AppState, m memos.Memo) {
+	quickInsertOpen := ui.NewSignal(false)
+
 	ui.Dynamic(func() {
 		uiSize := float32(state.UIFontSize.Get())
 		vis := state.EditingVisibility.Get()
@@ -325,6 +327,7 @@ func renderEditFocusToolbar(state *AppState, m memos.Memo) {
 			vis = m.Visibility
 		}
 		saving := state.EditingSaving.Get()
+		weatherBusy := state.WeatherBusy.Get()
 		formatBusy := state.AIFormatBusy.Get()
 		actionLbl := state.AIActionLabel.Get()
 		if actionLbl == "" {
@@ -382,14 +385,16 @@ func renderEditFocusToolbar(state *AppState, m memos.Memo) {
 
 				ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))
 
-				toolBtn(iconSparkles, "AI 推荐标签", "AI 参考已有标签生成建议（确认后插入）", func() {
+				renderQuickInsertButton(state, state.EditingDraft, quickInsertOpen)
+
+				toolBtn(iconSparkles, "AI 标签", "AI 标签", func() {
 					state.RequestAITagSuggestions(nil)
 				})
-				fmtTip := "AI 优化 Markdown 排版（不改写原意）"
+				fmtTip := "AI 排版"
 				if formatBusy {
 					fmtTip = "正在处理..."
 				}
-				toolBtn(iconWand, "AI 优化排版", fmtTip, func() {
+				toolBtn(iconWand, "AI 排版", fmtTip, func() {
 					state.OptimizeActiveDraftFormat()
 				})
 				polishBtn := ui.ButtonBase().Style(
@@ -402,7 +407,7 @@ func renderEditFocusToolbar(state *AppState, m memos.Memo) {
 					s.Background(s.Hex("#00000000")),
 					s.TextColor(colorTextMuted),
 					s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
-				).Label("AI 润色").Tooltip("AI 润色（选择预设风格快捷触发）").Children(func() {
+				).Label("AI 润色").Tooltip("AI 润色").Children(func() {
 					ui.Icon(iconFeather).Style(s.Width(14), s.Height(14))
 					ui.Icon(iconChevronDown).Style(s.Width(10), s.Height(10), s.TextColor(colorTextFaint))
 				})
@@ -435,6 +440,9 @@ func renderEditFocusToolbar(state *AppState, m memos.Memo) {
 				visBtn.PopoverMenuButton(visMenu, ui.PopoverMenuButtonOptions{
 					Placement: ui.Placement{Align: s.Start},
 				})
+				if weatherBusy {
+					ui.Text("获取天气中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+				}
 			})
 
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {

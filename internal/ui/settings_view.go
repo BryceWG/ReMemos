@@ -651,127 +651,226 @@ func renderFontSizeRow(title, desc string, value, minVal, maxVal int, onChange f
 }
 
 func renderEditorPrefsTab(state *AppState) {
-	ui.Column().Style(styleCard, s.Gap(16)).Children(func() {
-		ui.Dynamic(func() {
-			cfg := state.Config.Get()
-			uiSize := float32(state.UIFontSize.Get())
-			preserve := state.PreserveBreaks.Get()
+	wcfg := state.Config.Peek().Weather
+	weatherLocSig := ui.NewSignal(wcfg.Location)
+	weatherKeySig := ui.NewSignal(wcfg.APIKey)
+	weatherHideKeySig := ui.NewSignal(true)
+	weatherBaseSig := ui.NewSignal(wcfg.BaseURL)
+	weatherTestMsgSig := ui.NewSignal("")
+	weatherTestOKSig := ui.NewSignal(false)
 
-			ui.Column().Style(s.Gap(2)).Children(func() {
-				ui.Text("写作与同步偏好").Style(s.FontSize(uiSize+2), s.FontWeight(s.Semibold), s.TextColor(colorText))
-				ui.Text("自定义新笔记的默认可见范围、换行渲染以及每页加载条数。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
-			})
+	buildWeatherCfg := func() config.WeatherConfig {
+		return config.WeatherConfig{
+			Location: weatherLocSig.Peek(),
+			APIKey:   weatherKeySig.Peek(),
+			BaseURL:  weatherBaseSig.Peek(),
+		}
+	}
 
-			// Default visibility
-			ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-				ui.Text("新建笔记默认可见性").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
-				visOpts := []struct {
-					v     memos.Visibility
-					label string
-				}{
-					{memos.VisibilityPrivate, "仅自己"},
-					{memos.VisibilityProtected, "登录用户可见"},
-					{memos.VisibilityPublic, "所有人可见"},
-				}
-				ui.Row().Style(s.Gap(8)).Children(func() {
-					for _, vo := range visOpts {
-						item := vo
-						st := styleSecondaryButton
-						if memos.Visibility(cfg.DefaultVis) == item.v {
-							st = styleAccentButton
-						}
-						ui.Button(item.label).Style(st, s.FontSize(uiSize)).OnClick(func() {
-							state.UpdateEditorPrefs(item.v, cfg.PageSize)
-						})
-					}
-				})
-			})
+	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+		ui.Column().Style(styleCard, s.Gap(16)).Children(func() {
+			ui.Dynamic(func() {
+				cfg := state.Config.Get()
+				uiSize := float32(state.UIFontSize.Get())
+				preserve := state.PreserveBreaks.Get()
 
-			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
-
-			// Preserve single line breaks
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				ui.Column().Style(s.Gap(2)).Children(func() {
-					ui.Text("保留单换行").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
-					ui.Text("开启后，笔记中的单个回车将直接换行显示（与 Memos 网页端一致）。").Style(s.FontSize(12), s.TextColor(colorTextMuted))
+					ui.Text("写作与同步偏好").Style(s.FontSize(uiSize+2), s.FontWeight(s.Semibold), s.TextColor(colorText))
+					ui.Text("自定义新笔记的默认可见范围、换行渲染以及每页加载条数。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
 				})
-				lbl := "已开启"
-				st := styleAccentButton
-				if !preserve {
-					lbl = "已关闭"
-					st = styleSecondaryButton
-				}
-				ui.Button(lbl).Style(st, s.FontSize(12), s.Padding(5, 12)).OnClick(func() {
-					state.UpdateTypography(state.UIFontSize.Peek(), state.EditorFontSize.Peek(), state.NoteFontSize.Peek(), !preserve)
+
+				// Default visibility
+				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+					ui.Text("新建笔记默认可见性").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
+					visOpts := []struct {
+						v     memos.Visibility
+						label string
+					}{
+						{memos.VisibilityPrivate, "仅自己"},
+						{memos.VisibilityProtected, "登录用户可见"},
+						{memos.VisibilityPublic, "所有人可见"},
+					}
+					ui.Row().Style(s.Gap(8)).Children(func() {
+						for _, vo := range visOpts {
+							item := vo
+							st := styleSecondaryButton
+							if memos.Visibility(cfg.DefaultVis) == item.v {
+								st = styleAccentButton
+							}
+							ui.Button(item.label).Style(st, s.FontSize(uiSize)).OnClick(func() {
+								state.UpdateEditorPrefs(item.v, cfg.PageSize)
+							})
+						}
+					})
+				})
+
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+				// Preserve single line breaks
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("保留单换行").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
+						ui.Text("开启后，笔记中的单个回车将直接换行显示（与 Memos 网页端一致）。").Style(s.FontSize(12), s.TextColor(colorTextMuted))
+					})
+					lbl := "已开启"
+					st := styleAccentButton
+					if !preserve {
+						lbl = "已关闭"
+						st = styleSecondaryButton
+					}
+					ui.Button(lbl).Style(st, s.FontSize(12), s.Padding(5, 12)).OnClick(func() {
+						state.UpdateTypography(state.UIFontSize.Peek(), state.EditorFontSize.Peek(), state.NoteFontSize.Peek(), !preserve)
+					})
+				})
+
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+				// Auto-collapse height threshold for long memos
+				collapseH := state.CollapseHeight.Get()
+				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("长笔记自动折叠高度").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
+						ui.Text("时间线中笔记正文超过此高度时自动折叠，可点击展开全文或在悬浮阅读视图中查看。").Style(s.FontSize(12), s.TextColor(colorTextMuted))
+					})
+					presets := []struct {
+						px    int
+						label string
+					}{
+						{0, "不折叠"},
+						{240, "240 px"},
+						{360, "360 px"},
+						{480, "480 px"},
+						{640, "640 px"},
+					}
+					ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+						for _, pr := range presets {
+							item := pr
+							st := styleSecondaryButton
+							if collapseH == item.px {
+								st = styleAccentButton
+							}
+							ui.Button(item.label).Style(st, s.FontSize(uiSize)).OnClick(func() {
+								state.UpdateCollapseHeight(item.px)
+							})
+						}
+						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+							ui.Button("-").Style(styleSecondaryButton, s.Padding(4, 10), s.FontSize(12)).OnClick(func() {
+								if collapseH <= 160 {
+									state.UpdateCollapseHeight(0)
+								} else {
+									state.UpdateCollapseHeight(collapseH - 40)
+								}
+							})
+							ui.Button("+").Style(styleSecondaryButton, s.Padding(4, 10), s.FontSize(12)).OnClick(func() {
+								if collapseH == 0 {
+									state.UpdateCollapseHeight(240)
+								} else {
+									state.UpdateCollapseHeight(collapseH + 40)
+								}
+							})
+						})
+					})
+				})
+
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
+				// Page size selector
+				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+					ui.Text("每页加载笔记条数").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
+					sizes := []int{20, 30, 50, 100}
+					ui.Row().Style(s.Gap(8)).Children(func() {
+						for _, sz := range sizes {
+							n := sz
+							st := styleSecondaryButton
+							if cfg.PageSize == n {
+								st = styleAccentButton
+							}
+							ui.Button(fmt.Sprintf("%d 条", n)).Style(st, s.FontSize(uiSize)).OnClick(func() {
+								state.UpdateEditorPrefs(memos.Visibility(cfg.DefaultVis), n)
+								state.Toast(fmt.Sprintf("每页将加载 %d 条笔记", n))
+							})
+						}
+					})
+				})
+			})
+		})
+
+		// Diary & Weather (qc-meteo) configuration card
+		ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
+			ui.Dynamic(func() {
+				uiSize := float32(state.UIFontSize.Get())
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("日记快捷插入 · 天气查询（qc-meteo）").Style(s.FontSize(uiSize+2), s.FontWeight(s.Semibold), s.TextColor(colorText))
+						ui.Text("配置后可在编辑器点击「+」一键插入当前天气；免费个人 Token 可在 meteo.weishenai.cn 注册获取。").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+					})
 				})
 			})
 
-			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+			ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+				ui.Text("查询地点（城市 / 区县名或 6 位行政区划代码）").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
+				ui.TextInput(weatherLocSig).Placeholder("例如：北京 / 上海浦东 / 110105").Style(s.Width(s.Fill))
+			})
 
-			// Auto-collapse height threshold for long memos
-			collapseH := state.CollapseHeight.Get()
-			ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(2)).Children(func() {
-					ui.Text("长笔记自动折叠高度").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
-					ui.Text("时间线中笔记正文超过此高度时自动折叠，可点击展开全文或在悬浮阅读视图中查看。").Style(s.FontSize(12), s.TextColor(colorTextMuted))
-				})
-				presets := []struct {
-					px    int
-					label string
-				}{
-					{0, "不折叠"},
-					{240, "240 px"},
-					{360, "360 px"},
-					{480, "480 px"},
-					{640, "640 px"},
-				}
-				ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-					for _, pr := range presets {
-						item := pr
-						st := styleSecondaryButton
-						if collapseH == item.px {
-							st = styleAccentButton
+			ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+				ui.Text("API Token").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.TextInput(weatherKeySig).Password(weatherHideKeySig).Placeholder("qc_live_...").Style(s.Grow(1))
+					ui.Dynamic(func() {
+						ic := iconEye
+						tip := "显示 Token"
+						if !weatherHideKeySig.Get() {
+							ic = iconEyeOff
+							tip = "隐藏 Token"
 						}
-						ui.Button(item.label).Style(st, s.FontSize(uiSize)).OnClick(func() {
-							state.UpdateCollapseHeight(item.px)
-						})
-					}
-					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-						ui.Button("-").Style(styleSecondaryButton, s.Padding(4, 10), s.FontSize(12)).OnClick(func() {
-							if collapseH <= 160 {
-								state.UpdateCollapseHeight(0)
-							} else {
-								state.UpdateCollapseHeight(collapseH - 40)
-							}
-						})
-						ui.Button("+").Style(styleSecondaryButton, s.Padding(4, 10), s.FontSize(12)).OnClick(func() {
-							if collapseH == 0 {
-								state.UpdateCollapseHeight(240)
-							} else {
-								state.UpdateCollapseHeight(collapseH + 40)
-							}
+						ui.ButtonBase().Style(styleSecondaryButton, s.Padding(7)).Label(tip).Tooltip(tip).OnClick(func() {
+							weatherHideKeySig.Set(!weatherHideKeySig.Peek())
+						}).Children(func() {
+							ui.Icon(ic).Style(s.Width(15), s.Height(15))
 						})
 					})
 				})
 			})
 
-			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+			ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+				ui.Text("自定义 API 地址（可选，留空默认使用 qc-meteo 官方地址）").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
+				ui.TextInput(weatherBaseSig).Placeholder("https://meteo.weishenai.cn").Style(s.Width(s.Fill))
+			})
 
-			// Page size selector
-			ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-				ui.Text("每页加载笔记条数").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
-				sizes := []int{20, 30, 50, 100}
-				ui.Row().Style(s.Gap(8)).Children(func() {
-					for _, sz := range sizes {
-						n := sz
-						st := styleSecondaryButton
-						if cfg.PageSize == n {
-							st = styleAccentButton
-						}
-						ui.Button(fmt.Sprintf("%d 条", n)).Style(st, s.FontSize(uiSize)).OnClick(func() {
-							state.UpdateEditorPrefs(memos.Visibility(cfg.DefaultVis), n)
-							state.Toast(fmt.Sprintf("每页将加载 %d 条笔记", n))
-						})
+			ui.Show(func() bool { return weatherTestMsgSig.Get() != "" }, func() {
+				ui.Dynamic(func() {
+					ok := weatherTestOKSig.Get()
+					bg := colorDangerBg
+					fg := colorDanger
+					if ok {
+						bg = colorSuccessBg
+						fg = colorSuccess
+					}
+					ui.Box().Style(
+						s.Width(s.Fill),
+						s.Padding(9, 12),
+						s.Radius(8),
+						s.Background(bg),
+						s.BorderWidth(1),
+						s.BorderColor(fg),
+					).Children(func() {
+						ui.Text(weatherTestMsgSig.Get()).Style(s.FontSize(12), s.TextColor(fg))
+					})
+				})
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Button("测试天气查询").Style(styleSecondaryButton, s.FontSize(13)).OnClick(func() {
+					weatherTestOKSig.Set(true)
+					weatherTestMsgSig.Set("正在查询当前天气...")
+					state.TestWeatherQuery(buildWeatherCfg(), func(ok bool, msg string) {
+						weatherTestOKSig.Set(ok)
+						weatherTestMsgSig.Set(msg)
+					})
+				})
+				ui.Button("保存天气配置").Style(styleAccentButton, s.FontSize(13)).OnClick(func() {
+					if err := state.UpdateWeatherConfig(buildWeatherCfg()); err != nil {
+						state.showError("保存天气配置失败: " + err.Error())
 					}
 				})
 			})

@@ -355,7 +355,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill), s.Wrap(true)).Children(func() {
 						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
 							ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(3, 8), s.Align(s.Center)).
-								Tooltip("AI 参考已有标签生成标签建议").
+								Tooltip("AI 标签").
 								OnClick(func() { state.RequestAITagSuggestions(nil) }).
 								Children(func() {
 									ui.Icon(iconSparkles).Style(s.Width(12), s.Height(12))
@@ -366,7 +366,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 								fmtLbl = "排版中..."
 							}
 							ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(3, 8), s.Align(s.Center)).
-								Tooltip("仅优化 Markdown 排版结构，不改写原意").
+								Tooltip("AI 排版").
 								OnClick(func() { state.OptimizeActiveDraftFormat() }).
 								Children(func() {
 									ui.Icon(iconWand).Style(s.Width(12), s.Height(12))
@@ -377,7 +377,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 								polLbl = "润色中..."
 							}
 							polishBtn := ui.ButtonBase().Style(styleGhostButton, s.Gap(4), s.Padding(3, 8), s.Align(s.Center)).
-								Tooltip("按预设风格润色笔记文字").
+								Tooltip("AI 润色").
 								Children(func() {
 									ui.Icon(iconFeather).Style(s.Width(12), s.Height(12))
 									ui.Text(polLbl).Style(s.FontSize(uiSize - 1))

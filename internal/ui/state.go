@@ -155,6 +155,7 @@ type AppState struct {
 	PendingAttachments *ui.Signal[[]memos.Attachment]
 	Publishing         *ui.Signal[bool]
 	Uploading          *ui.Signal[bool]
+	WeatherBusy        *ui.Signal[bool]
 	ComposerFocus      *ui.Signal[bool]
 	ComposerPreview    *ui.Signal[bool]
 
@@ -288,6 +289,7 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		PendingAttachments: ui.NewSignalFunc[[]memos.Attachment](nil, nil),
 		Publishing:         ui.NewSignal(false),
 		Uploading:          ui.NewSignal(false),
+		WeatherBusy:        ui.NewSignal(false),
 		ComposerFocus:      ui.NewSignal(false),
 		ComposerPreview:    ui.NewSignal(cfg.ComposerPreview),
 		EditingMemoID:      ui.NewSignal(""),
@@ -362,6 +364,7 @@ func (a *AppState) runAsync(label string, fn func()) {
 					a.LoadingAtts.Set(false)
 					a.Publishing.Set(false)
 					a.Uploading.Set(false)
+					a.WeatherBusy.Set(false)
 					a.EditingSaving.Set(false)
 					a.LightboxLoading.Set(false)
 					a.showError(fmt.Sprintf("%s时发生内部错误: %v", label, r))

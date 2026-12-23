@@ -2028,11 +2028,14 @@ func renderComposerPendingAttachments(state *AppState) {
 }
 
 func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave bool) {
+	quickInsertOpen := ui.NewSignal(false)
+
 	ui.Dynamic(func() {
 		uiSize := float32(state.UIFontSize.Get())
 		vis := state.DraftVisibility.Get()
 		publishing := state.Publishing.Get()
 		uploading := state.Uploading.Get()
+		weatherBusy := state.WeatherBusy.Get()
 		formatBusy := state.AIFormatBusy.Get()
 		actionLbl := state.AIActionLabel.Get()
 		if actionLbl == "" {
@@ -2094,14 +2097,16 @@ func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave 
 
 				ui.Box().Style(s.Width(1), s.Height(16), s.Background(colorBorder), s.Margin(0, 4))
 
-				toolBtn(iconSparkles, "AI 推荐标签", "AI 参考已有标签生成建议（确认后插入）", func() {
+				renderQuickInsertButton(state, state.Draft, quickInsertOpen)
+
+				toolBtn(iconSparkles, "AI 标签", "AI 标签", func() {
 					state.RequestAITagSuggestions(nil)
 				})
-				fmtTip := "AI 优化 Markdown 排版（不改写原意）"
+				fmtTip := "AI 排版"
 				if formatBusy {
 					fmtTip = "正在处理..."
 				}
-				toolBtn(iconWand, "AI 优化排版", fmtTip, func() {
+				toolBtn(iconWand, "AI 排版", fmtTip, func() {
 					state.OptimizeActiveDraftFormat()
 				})
 				polishBtn := ui.ButtonBase().Style(
@@ -2114,7 +2119,7 @@ func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave 
 					s.Background(s.Hex("#00000000")),
 					s.TextColor(colorTextMuted),
 					s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
-				).Label("AI 润色").Tooltip("AI 润色（选择预设风格快捷触发）").Children(func() {
+				).Label("AI 润色").Tooltip("AI 润色").Children(func() {
 					ui.Icon(iconFeather).Style(s.Width(14), s.Height(14))
 					ui.Icon(iconChevronDown).Style(s.Width(10), s.Height(10), s.TextColor(colorTextFaint))
 				})
@@ -2150,6 +2155,8 @@ func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave 
 
 				if uploading {
 					ui.Text("上传中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+				} else if weatherBusy {
+					ui.Text("获取天气中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
 				}
 			})
 

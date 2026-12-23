@@ -118,31 +118,47 @@ func (a AIConfig) EffectivePolishPresets() []PolishPreset {
 	return out
 }
 
+// WeatherConfig stores qc-meteo weather query settings for quick diary insertion.
+type WeatherConfig struct {
+	Location string `json:"location,omitempty"`
+	APIKey   string `json:"apiKey,omitempty"`
+	BaseURL  string `json:"baseUrl,omitempty"`
+}
+
+// EffectiveBaseURL returns the configured weather API base URL or the default qc-meteo endpoint.
+func (w WeatherConfig) EffectiveBaseURL() string {
+	if s := strings.TrimRight(strings.TrimSpace(w.BaseURL), "/"); s != "" {
+		return s
+	}
+	return "https://meteo.weishenai.cn"
+}
+
 // Config persists local desktop client settings on disk.
 type Config struct {
-	ServerURL          string    `json:"serverUrl"`
-	AccessToken        string    `json:"accessToken"`
-	Theme              ThemeMode `json:"theme"`
-	GlobalShortcut     string    `json:"globalShortcut"`
-	DefaultVis         string    `json:"defaultVisibility"`
-	PageSize           int       `json:"pageSize"`
-	UIFontSize         int       `json:"uiFontSize"`
-	EditorFontSize     int       `json:"editorFontSize"`
-	NoteFontSize       int       `json:"noteFontSize"`
-	UIFontFamily       string    `json:"uiFontFamily,omitempty"`
-	EditorFontFamily   string    `json:"editorFontFamily,omitempty"`
-	NoteFontFamily     string    `json:"noteFontFamily,omitempty"`
-	CodeFontFamily     string    `json:"codeFontFamily,omitempty"`
-	PreserveLineBreaks *bool     `json:"preserveLineBreaks,omitempty"`
-	TimelineCols       int       `json:"timelineCols,omitempty"`
-	TimelineFullWidth  bool      `json:"timelineFullWidth,omitempty"`
-	SortBy             string    `json:"sortBy,omitempty"`
-	SortDesc           *bool     `json:"sortDesc,omitempty"`
-	ComposerPreview    bool      `json:"composerPreview,omitempty"`
-	CollapseHeight     *int      `json:"collapseHeight,omitempty"`
-	AutoCheckUpdate    *bool     `json:"autoCheckUpdate,omitempty"`
-	UpdateCheckURL     string    `json:"updateCheckUrl,omitempty"`
-	AI                 AIConfig  `json:"ai,omitempty"`
+	ServerURL          string        `json:"serverUrl"`
+	AccessToken        string        `json:"accessToken"`
+	Theme              ThemeMode     `json:"theme"`
+	GlobalShortcut     string        `json:"globalShortcut"`
+	DefaultVis         string        `json:"defaultVisibility"`
+	PageSize           int           `json:"pageSize"`
+	UIFontSize         int           `json:"uiFontSize"`
+	EditorFontSize     int           `json:"editorFontSize"`
+	NoteFontSize       int           `json:"noteFontSize"`
+	UIFontFamily       string        `json:"uiFontFamily,omitempty"`
+	EditorFontFamily   string        `json:"editorFontFamily,omitempty"`
+	NoteFontFamily     string        `json:"noteFontFamily,omitempty"`
+	CodeFontFamily     string        `json:"codeFontFamily,omitempty"`
+	PreserveLineBreaks *bool         `json:"preserveLineBreaks,omitempty"`
+	TimelineCols       int           `json:"timelineCols,omitempty"`
+	TimelineFullWidth  bool          `json:"timelineFullWidth,omitempty"`
+	SortBy             string        `json:"sortBy,omitempty"`
+	SortDesc           *bool         `json:"sortDesc,omitempty"`
+	ComposerPreview    bool          `json:"composerPreview,omitempty"`
+	CollapseHeight     *int          `json:"collapseHeight,omitempty"`
+	AutoCheckUpdate    *bool         `json:"autoCheckUpdate,omitempty"`
+	UpdateCheckURL     string        `json:"updateCheckUrl,omitempty"`
+	AI                 AIConfig      `json:"ai,omitempty"`
+	Weather            WeatherConfig `json:"weather,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -292,6 +308,9 @@ func (c *Config) NormalizeDefaults() {
 		cleanPresets = DefaultPolishPresets()
 	}
 	c.AI.PolishPresets = cleanPresets
+	c.Weather.Location = strings.TrimSpace(c.Weather.Location)
+	c.Weather.APIKey = strings.TrimSpace(c.Weather.APIKey)
+	c.Weather.BaseURL = strings.TrimRight(strings.TrimSpace(c.Weather.BaseURL), "/")
 }
 
 // NormalizeServerURL validates and normalizes a Memos server base URL.
