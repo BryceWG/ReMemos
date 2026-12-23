@@ -55,6 +55,23 @@ func (a Attachment) IsVideo() bool {
 	return false
 }
 
+// SizeBytes parses the attachment's decimal byte size string, returning 0 if unset or invalid.
+func (a Attachment) SizeBytes() int64 {
+	s := strings.TrimSpace(a.Size)
+	if s == "" {
+		return 0
+	}
+	var n int64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n
+}
+
 // Memo represents a single Memos entry returned by /api/memos.
 type Memo struct {
 	Name         string       `json:"name"` // e.g. "memos/abc123"

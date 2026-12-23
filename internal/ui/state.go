@@ -57,8 +57,8 @@ const (
 )
 
 const (
-	maxThumbCache       = 180  // Generous LRU cap (~30MB worst-case at 300px) with per-URL signals to prevent thrashing
-	thumbMaxSide        = 300  // Crisp thumbnail size (~250KB RGBA vs 48MB full-res)
+	maxThumbCache       = 160  // Balanced LRU cap for crisp 480px masonry thumbnails
+	thumbMaxSide        = 480  // Crisp thumbnail size for wider waterfall columns
 	lightboxMaxSide     = 1280 // Crisp display resolution for the single open Lightbox image
 	defaultVisiblePage  = 15   // Render 15 timeline cards initially to keep DOM & RAM lean
 	defaultAttPage      = 18   // Paginate Attachments Gallery to keep GPU texture memory lean
@@ -144,6 +144,11 @@ type AppState struct {
 	Attachments     *ui.Signal[[]memos.Attachment]
 	AttVisibleLimit *ui.Signal[int]
 	LoadingAtts     *ui.Signal[bool]
+	AttSearchQuery  *ui.Signal[string]
+	AttFilter       *ui.Signal[string] // "all", "image", "video", "file"
+	AttSortBy       *ui.Signal[string] // "date", "size", "name"
+	AttSortDesc     *ui.Signal[bool]
+	AttCols         *ui.Signal[int] // 2, 3, or 4
 
 	// In-app Image Lightbox state
 	LightboxOpen    *ui.Signal[bool]
@@ -284,6 +289,11 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		Attachments:        ui.NewSignalFunc[[]memos.Attachment](nil, nil),
 		AttVisibleLimit:    ui.NewSignal(defaultAttPage),
 		LoadingAtts:        ui.NewSignal(false),
+		AttSearchQuery:     ui.NewSignal(""),
+		AttFilter:          ui.NewSignal("all"),
+		AttSortBy:          ui.NewSignal("date"),
+		AttSortDesc:        ui.NewSignal(true),
+		AttCols:            ui.NewSignal(3),
 		LightboxOpen:       ui.NewSignal(false),
 		LightboxItems:      ui.NewSignalFunc[[]memos.Attachment](nil, nil),
 		LightboxIndex:      ui.NewSignal(0),
