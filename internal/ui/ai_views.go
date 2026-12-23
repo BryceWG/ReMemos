@@ -167,7 +167,7 @@ func renderReadingViewMode(state *AppState, m memos.Memo, dateLabel, fullTS stri
 				state.StartReadingEdit(m)
 			}
 		}
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+		renderElasticScrollView(state, nil, nil, []s.Attr{s.Grow(1), s.Width(s.Fill)}, func() {
 			body := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(14), s.Padding(4, 2, 12, 2))
 			body.OnPointer(enterFocusEditOnDoubleClick)
 			body.Children(func() {
@@ -286,6 +286,7 @@ func renderReadingEditMode(state *AppState, m memos.Memo, dateLabel, fullTS stri
 				ta := ui.TextArea(state.EditingDraft).
 					Placeholder("编辑笔记内容...").
 					Lines(12, 32).
+					OnPaste(func(text string) bool { return handleEditorPaste(state, text) }).
 					OnSubmit(func() { state.SaveEdit(m) })
 				ta.Style(edAttrs...)
 				state.RegisterEditorTextArea(state.EditingDraft, ta)
@@ -328,6 +329,7 @@ func renderEditFocusToolbar(state *AppState, m memos.Memo) {
 			vis = m.Visibility
 		}
 		saving := state.EditingSaving.Get()
+		uploading := state.Uploading.Get()
 		weatherBusy := state.WeatherBusy.Get()
 		formatBusy := state.AIFormatBusy.Get()
 		actionLbl := state.AIActionLabel.Get()
@@ -416,9 +418,9 @@ func renderEditFocusToolbar(state *AppState, m memos.Memo) {
 					Placement: ui.Placement{Align: s.Start},
 				})
 				if formatBusy {
-					ui.Text(actionLbl + "中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTagText))
+					ui.Text(actionLbl+"中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTagText))
 				} else if hasUndo {
-					ui.Button("撤销" + actionLbl).Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 7)).OnClick(func() {
+					ui.Button("撤销"+actionLbl).Style(styleGhostButton, s.FontSize(uiSize-1), s.Padding(3, 7)).OnClick(func() {
 						state.UndoAIFormat()
 					})
 				}
@@ -441,7 +443,9 @@ func renderEditFocusToolbar(state *AppState, m memos.Memo) {
 				visBtn.PopoverMenuButton(visMenu, ui.PopoverMenuButtonOptions{
 					Placement: ui.Placement{Align: s.Start},
 				})
-				if weatherBusy {
+				if uploading {
+					ui.Text("上传中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
+				} else if weatherBusy {
 					ui.Text("获取天气中...").Style(s.FontSize(uiSize-1), s.TextColor(colorTextMuted))
 				}
 			})

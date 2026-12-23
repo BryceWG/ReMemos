@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"regexp"
 	"runtime/debug"
 	"sort"
@@ -130,6 +131,7 @@ type AppState struct {
 	FocusedMemoID     *ui.Signal[string] // Non-empty when jumping from Attachments Gallery to a specific memo
 	SearchQuery       *ui.Signal[string]
 	ShowSearch        *ui.Signal[bool]
+	SidebarCollapsed  *ui.Signal[bool]
 	CalYear           *ui.Signal[int]
 	CalMonth          *ui.Signal[int] // 1..12
 	SettingsTab       *ui.Signal[SettingsTab]
@@ -271,6 +273,7 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		FocusedMemoID:      ui.NewSignal(""),
 		SearchQuery:        ui.NewSignal(""),
 		ShowSearch:         ui.NewSignal(false),
+		SidebarCollapsed:   ui.NewSignal(cfg.SidebarCollapsed),
 		CalYear:            ui.NewSignal(now.Year()),
 		CalMonth:           ui.NewSignal(int(now.Month())),
 		SettingsTab:        ui.NewSignal(TabAccount),
@@ -1024,6 +1027,21 @@ func (a *AppState) ToggleComposerPreview() {
 	_ = config.Save(cfg)
 }
 
+// ToggleSidebar collapses or expands the left sidebar and persists the preference.
+func (a *AppState) ToggleSidebar() {
+	a.SetSidebarCollapsed(!a.SidebarCollapsed.Peek())
+}
+
+// SetSidebarCollapsed sets the left sidebar collapsed state and persists it to config.
+func (a *AppState) SetSidebarCollapsed(collapsed bool) {
+	cfg := a.Config.Peek()
+	cfg.SidebarCollapsed = collapsed
+	cfg.NormalizeDefaults()
+	a.SidebarCollapsed.Set(collapsed)
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+}
+
 // InsertEditorSnippet inserts a Markdown snippet at the cursor in the active editor.
 func (a *AppState) InsertEditorSnippet(snippet string, inline bool) {
 	a.InsertAtCursor(a.ActiveEditorDraft(), snippet, !inline)
@@ -1663,7 +1681,7 @@ func (a *AppState) LoadAttachments() {
 func (a *AppState) Publish(content string, fromQuick bool) {
 	content = strings.TrimSpace(content)
 	pending := a.PendingAttachments.Peek()
-	if content == "" && (fromQuick || len(pending) == 0) {
+	if content == "" && len(pending) == 0 {
 		return
 	}
 	if a.Publishing.Peek() {
@@ -1676,7 +1694,7 @@ func (a *AppState) Publish(content string, fromQuick bool) {
 		Content:    content,
 		Visibility: a.DraftVisibility.Peek(),
 	}
-	if !fromQuick && len(pending) > 0 {
+	if len(pending) > 0 {
 		req.Attachments = append([]memos.Attachment{}, pending...)
 	}
 	client := a.clientFrom(a.Config.Peek())
@@ -1695,8 +1713,8 @@ func (a *AppState) Publish(content string, fromQuick bool) {
 				a.QuickDraft.Set("")
 			} else {
 				a.Draft.Set("")
-				a.PendingAttachments.Set(nil)
 			}
+			a.PendingAttachments.Set(nil)
 			a.mu.Lock()
 			a.allMemos = append([]memos.Memo{*created}, a.allMemos...)
 			allCopy := append([]memos.Memo(nil), a.allMemos...)
@@ -1713,30 +1731,159 @@ func (a *AppState) Publish(content string, fromQuick bool) {
 	})
 }
 
-// UploadAttachment uploads a local image/file and attaches it to the pending composer list.
+// UploadAttachment uploads a local image/file and attaches it to the active draft or editing memo.
 func (a *AppState) UploadAttachment(filePath string) {
-	if strings.TrimSpace(filePath) == "" {
+	a.UploadAttachments([]string{filePath})
+}
+
+// UploadAttachments uploads one or more local files sequentially (images, videos, documents, etc.).
+// When editing an existing memo, uploaded attachments are bound directly to that memo;
+// otherwise they are appended to PendingAttachments for the new note draft.
+func (a *AppState) UploadAttachments(filePaths []string) {
+	clean := make([]string, 0, len(filePaths))
+	for _, fp := range filePaths {
+		if fp = strings.TrimSpace(fp); fp != "" {
+			clean = append(clean, fp)
+		}
+	}
+	if len(clean) == 0 {
 		return
 	}
+	targetMemo := a.EditingMemoID.Peek()
 	a.Uploading.Set(true)
 	a.ErrorMsg.Set("")
 	client := a.clientFrom(a.Config.Peek())
 
 	a.runAsync("上传附件", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		uploaded := make([]memos.Attachment, 0, len(clean))
+		var firstErr error
+		for _, fp := range clean {
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			att, err := client.UploadAttachmentFileForMemo(ctx, fp, targetMemo)
+			cancel()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if att.IsImage() {
+				if info, sErr := os.Stat(fp); sErr == nil && info.Size() <= 20*1024*1024 {
+					if raw, rErr := os.ReadFile(fp); rErr == nil {
+						a.seedLocalThumb(client.AttachmentURL(*att), raw)
+					}
+				}
+			}
+			uploaded = append(uploaded, *att)
+		}
+		a.post(func() {
+			a.Uploading.Set(false)
+			if len(uploaded) > 0 {
+				a.recordUploadedAttachments(targetMemo, uploaded)
+			}
+			if firstErr != nil {
+				if len(uploaded) > 0 {
+					a.showError(fmt.Sprintf("已上传 %d/%d 个附件，部分失败: %v", len(uploaded), len(clean), firstErr))
+				} else {
+					a.showError("上传附件失败: " + firstErr.Error())
+				}
+				return
+			}
+			if len(uploaded) == 1 {
+				a.Toast(fmt.Sprintf("已添加附件: %s", uploaded[0].Filename))
+			} else {
+				a.Toast(fmt.Sprintf("已添加 %d 个附件", len(uploaded)))
+			}
+		})
+	})
+}
+
+// UploadAttachmentBytes uploads raw bytes (such as a pasted clipboard screenshot) as an attachment.
+func (a *AppState) UploadAttachmentBytes(filename, mediaType string, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	targetMemo := a.EditingMemoID.Peek()
+	a.Uploading.Set(true)
+	a.ErrorMsg.Set("")
+	client := a.clientFrom(a.Config.Peek())
+
+	a.runAsync("上传剪贴板附件", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		att, err := client.UploadAttachmentFile(ctx, filePath)
+		att, err := client.UploadAttachmentBytes(ctx, filename, mediaType, data, targetMemo)
+		if err == nil && att.IsImage() {
+			a.seedLocalThumb(client.AttachmentURL(*att), data)
+		}
 		a.post(func() {
 			a.Uploading.Set(false)
 			if err != nil {
 				a.showError("上传附件失败: " + err.Error())
 				return
 			}
-			list := append(append([]memos.Attachment{}, a.PendingAttachments.Peek()...), *att)
-			a.PendingAttachments.Set(list)
-			a.Toast(fmt.Sprintf("已添加附件: %s", att.Filename))
+			a.recordUploadedAttachments(targetMemo, []memos.Attachment{*att})
+			a.Toast(fmt.Sprintf("已粘贴附件: %s", att.Filename))
 		})
 	})
+}
+
+// seedLocalThumb decodes and caches a thumbnail immediately from uploaded image bytes
+// so composer previews render without waiting for a network re-download.
+func (a *AppState) seedLocalThumb(attURL string, data []byte) {
+	if attURL == "" || len(data) == 0 {
+		return
+	}
+	cache.WriteImage(attURL, data)
+	decoded, err := ui.DecodeBitmapScaled(data, thumbMaxSide)
+	if err != nil || decoded == nil {
+		return
+	}
+	evicted := a.putThumbCache(attURL, decoded)
+	a.post(func() {
+		a.applyThumbSignalUpdates(attURL, decoded, evicted)
+	})
+}
+
+func (a *AppState) recordUploadedAttachments(targetMemo string, uploaded []memos.Attachment) {
+	if len(uploaded) == 0 {
+		return
+	}
+	if targetMemo == "" {
+		list := append(append([]memos.Attachment{}, a.PendingAttachments.Peek()...), uploaded...)
+		a.PendingAttachments.Set(list)
+		return
+	}
+	a.mu.Lock()
+	var updatedMemo *memos.Memo
+	for i := range a.allMemos {
+		if a.allMemos[i].Name == targetMemo {
+			a.allMemos[i].Attachments = append(a.allMemos[i].Attachments, uploaded...)
+			cp := a.allMemos[i]
+			updatedMemo = &cp
+		}
+	}
+	for i := range a.archivedMemos {
+		if a.archivedMemos[i].Name == targetMemo {
+			a.archivedMemos[i].Attachments = append(a.archivedMemos[i].Attachments, uploaded...)
+			cp := a.archivedMemos[i]
+			updatedMemo = &cp
+		}
+	}
+	a.mu.Unlock()
+
+	if updatedMemo != nil {
+		if rm := a.ReadingMemo.Peek(); rm != nil && rm.Name == targetMemo {
+			cp := *updatedMemo
+			a.ReadingMemo.Set(&cp)
+		}
+	}
+	existingAtts := a.Attachments.Peek()
+	mergedAtts := make([]memos.Attachment, 0, len(uploaded)+len(existingAtts))
+	mergedAtts = append(mergedAtts, uploaded...)
+	mergedAtts = append(mergedAtts, existingAtts...)
+	a.Attachments.Set(mergedAtts)
+	a.ApplyLocalFilter()
+	a.persistSnapshotAsync()
 }
 
 // RemovePendingAttachment removes an uploaded attachment from the current draft before publishing.

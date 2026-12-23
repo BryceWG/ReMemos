@@ -14,7 +14,7 @@ import (
 // clean header ("2026年12月 ⌄" + "< > 今天"), seamless 7-column bordered month grid with
 // out-of-month tinting, dark Today badge, inline memo previews, and bottom day/month summary.
 func renderCalendarView(state *AppState) {
-	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	renderElasticScrollView(state, nil, nil, []s.Attr{s.Width(s.Fill), s.Height(s.Fill)}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(20, 26, 36, 26), s.Gap(14)).Children(func() {
 			ui.Dynamic(func() {
 				year := state.CalYear.Get()
@@ -255,7 +255,7 @@ func renderCalendarView(state *AppState) {
 
 						if len(dayList) == 0 {
 							ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(14, 0)).Children(func() {
-								ui.Text(selectedDate + " 没有备忘录").Style(s.FontSize(uiSize), s.TextColor(colorTextMuted))
+								ui.Text(selectedDate+" 没有备忘录").Style(s.FontSize(uiSize), s.TextColor(colorTextMuted))
 							})
 						} else {
 							ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {

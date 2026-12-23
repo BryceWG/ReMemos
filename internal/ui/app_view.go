@@ -13,6 +13,19 @@ import (
 	"rememos/internal/memos"
 )
 
+// titleBarTopHeight returns the safe top drag-bar spacer height so sidebar and icon-rail
+// controls sit cleanly underneath the macOS HiddenInset traffic lights with zero overlap.
+func titleBarTopHeight(b ui.TitleBar) float32 {
+	if b.Bottom <= 0 {
+		return 10
+	}
+	h := b.Bottom + 8
+	if h < 40 {
+		h = 40
+	}
+	return h
+}
+
 // RenderMainView builds the Memos 26.10+-faithful desktop shell with stacked Focus Mode & Lightbox overlays
 // and full keyboard shortcut coverage.
 func RenderMainView(state *AppState, onPickFile func()) {
@@ -28,6 +41,7 @@ func RenderMainView(state *AppState, onPickFile func()) {
 	}
 	ui.Shortcut(ui.Cmd, ui.KeyK, toggleSearch)
 	ui.Shortcut(ui.Cmd, ui.KeyF, toggleSearch)
+	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() { state.ToggleSidebar() })
 	ui.Shortcut(ui.Cmd, ui.KeyR, func() { state.ManualRefresh() })
 	ui.Shortcut(ui.Cmd, ui.KeyB, func() { state.InsertAtCursor(state.ActiveEditorDraft(), "**加粗**", false) })
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyL, func() { state.InsertAtCursor(state.ActiveEditorDraft(), "- [ ] ", true) })
@@ -91,14 +105,18 @@ func RenderMainView(state *AppState, onPickFile func()) {
 			rootAttrs = append(rootAttrs, s.Font(uiFont))
 		}
 		ui.Box().Style(rootAttrs...).Children(func() {
-			// Layer 1: Main desktop layout (sidebar + hairline divider + main content)
+			// Layer 1: Main desktop layout (full sidebar or narrow icon rail + hairline divider + main content)
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Height(s.Fill),
 				s.Background(colorCanvas),
 				s.TextColor(colorText),
 			).Children(func() {
-				renderSidebar(state)
+				ui.Show(func() bool { return state.SidebarCollapsed.Get() }, func() {
+					renderSidebarRail(state)
+				}, func() {
+					renderSidebar(state)
+				})
 
 				// Hairline vertical divider
 				ui.Box().Style(s.Width(1), s.Height(s.Fill), s.Background(colorBorder))
@@ -106,6 +124,7 @@ func RenderMainView(state *AppState, onPickFile func()) {
 				// Main content area
 				ui.Column().Style(
 					s.Grow(1),
+					s.MinWidth(0),
 					s.Height(s.Fill),
 					s.Background(colorCanvas),
 				).Children(func() {
@@ -237,6 +256,7 @@ func renderComposerFocusOverlay(state *AppState, onPickFile func()) {
 						ta := ui.TextArea(state.Draft).
 							Placeholder("此刻的想法...").
 							Lines(12, 32).
+							OnPaste(func(text string) bool { return handleEditorPaste(state, text) }).
 							OnSubmit(func() {
 								state.Publish(state.Draft.Peek(), false)
 								state.ComposerFocus.Set(false)
@@ -431,15 +451,11 @@ func renderSidebar(state *AppState) {
 	).Children(func() {
 		// Safe top spacing for macOS HiddenInset traffic lights.
 		ui.Dynamic(func() {
-			b := ui.Current().TitleBar().Get()
-			padTop := b.Bottom + 6
-			if padTop < 12 {
-				padTop = 12
-			}
-			ui.Box().DragWindow().Style(s.Width(s.Fill), s.Height(padTop))
+			barH := titleBarTopHeight(ui.Current().TitleBar().Get())
+			ui.Box().DragWindow().Style(s.Width(s.Fill), s.Height(barH))
 		})
 
-		// Top Bar: Direct 1-click [🏠 主页] + [↻ 刷新/同步中] + [📝 写笔记]
+		// Top Bar: Direct 1-click [🏠 主页] + [◧ 收起] [↻ 刷新/同步中] [📝 写笔记]
 		ui.Dynamic(func() {
 			uiSize := float32(state.UIFontSize.Get())
 			syncing := state.Syncing.Get()
@@ -468,6 +484,20 @@ func renderSidebar(state *AppState) {
 				})
 
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.ButtonBase().Style(
+						s.Padding(6),
+						s.Radius(8),
+						s.Background(colorCard),
+						s.BorderWidth(1),
+						s.BorderColor(colorBorder),
+						s.TextColor(colorTextMuted),
+						s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+					).Label("收起侧边栏").Tooltip("收起为图标栏 (" + ui.ShortcutText(ui.Cmd, ui.KeyBackslash) + ")").OnClick(func() {
+						state.ToggleSidebar()
+					}).Children(func() {
+						ui.Icon(iconPanelLeft).Style(s.Width(14), s.Height(14))
+					})
+
 					refreshTip := "同步云端笔记 (" + ui.ShortcutText(ui.Cmd, ui.KeyR) + ")"
 					if lastSynced != "" {
 						refreshTip = fmt.Sprintf("上次同步 %s · 点击刷新 (%s)", lastSynced, ui.ShortcutText(ui.Cmd, ui.KeyR))
@@ -633,7 +663,7 @@ func renderSidebar(state *AppState) {
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
 
 		// Scrollable sidebar body: Mini Month Calendar (hidden on Calendar page) + Views + Multi-Level Tag Tree
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+		renderElasticScrollView(state, nil, nil, []s.Attr{s.Grow(1), s.Width(s.Fill)}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 12, 16, 12), s.Gap(16)).Children(func() {
 				ui.Show(func() bool { return state.PageMode.Get() != PageCalendar }, func() {
 					renderMonthCalendar(state)
@@ -723,6 +753,165 @@ func renderSidebar(state *AppState) {
 				})
 				moreBtn.PopoverMenuButton(userMenu, ui.PopoverMenuButtonOptions{
 					Placement: ui.Placement{Align: s.End},
+				})
+			})
+		})
+	})
+}
+
+// renderSidebarRail renders the compact vertical icon rail when the sidebar is collapsed,
+// keeping key navigation and actions cleanly underneath the macOS traffic lights.
+func renderSidebarRail(state *AppState) {
+	ui.Column().Style(
+		s.Width(56),
+		s.Height(s.Fill),
+		s.Background(colorSidebar),
+		s.Align(s.Center),
+	).Children(func() {
+		// Safe top spacing for macOS HiddenInset traffic lights.
+		ui.Dynamic(func() {
+			barH := titleBarTopHeight(ui.Current().TitleBar().Get())
+			ui.Box().DragWindow().Style(s.Width(s.Fill), s.Height(barH))
+		})
+
+		railBtn := func(icon *ui.SVG, label, tip string, active bool, onClick func()) {
+			st := s.Of(
+				s.Width(34),
+				s.Height(34),
+				s.Radius(8),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(s.Hex("#00000000")),
+				s.TextColor(colorTextMuted),
+				s.Hover(s.Background(colorSubtleHover), s.TextColor(colorText)),
+			)
+			if active {
+				st = s.Of(st, s.Background(colorTagBg), s.TextColor(colorTagText))
+			}
+			ui.ButtonBase().Style(st).Label(label).Tooltip(tip).OnClick(onClick).Children(func() {
+				ui.Icon(icon).Style(s.Width(16), s.Height(16))
+			})
+		}
+
+		// Primary controls
+		ui.Dynamic(func() {
+			syncing := state.Syncing.Get()
+			lastSynced := state.LastSyncedAt.Get()
+			refreshTip := "同步云端笔记 (" + ui.ShortcutText(ui.Cmd, ui.KeyR) + ")"
+			if syncing {
+				refreshTip = "正在同步云端数据..."
+			} else if lastSynced != "" {
+				refreshTip = fmt.Sprintf("上次同步 %s · 点击刷新 (%s)", lastSynced, ui.ShortcutText(ui.Cmd, ui.KeyR))
+			}
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(4, 0, 8, 0), s.Align(s.Center)).Children(func() {
+				railBtn(iconPanelLeft, "展开侧边栏", "展开侧边栏 ("+ui.ShortcutText(ui.Cmd, ui.KeyBackslash)+")", false, func() {
+					state.ToggleSidebar()
+				})
+				railBtn(iconHome, "主页", "一键回到主页时间线并清除筛选", false, func() {
+					state.ClearFilters()
+				})
+				railBtn(iconRefresh, "刷新同步", refreshTip, syncing, func() {
+					state.ManualRefresh()
+				})
+				railBtn(iconEdit, "写笔记", "打开聚焦写作 ("+ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyF)+")", false, func() {
+					state.PageMode.Set(PageTimeline)
+					state.FocusedMemoID.Set("")
+					state.ComposerFocus.Set(true)
+				})
+			})
+		})
+
+		ui.Box().Style(s.Width(28), s.Height(1), s.Background(colorBorder))
+
+		// Navigation modes & quick tools
+		ui.Dynamic(func() {
+			pageMode := state.PageMode.Get()
+			showSearch := state.ShowSearch.Get()
+			batchMode := state.BatchMode.Get()
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(8, 0), s.Align(s.Center)).Children(func() {
+				railBtn(iconTimeline, "时间线", "切换到时间线 ("+ui.ShortcutText(ui.Cmd, ui.Key1)+")", pageMode == PageTimeline, func() {
+					state.PageMode.Set(PageTimeline)
+				})
+				railBtn(iconCalendar, "日历视图", "月历视图 ("+ui.ShortcutText(ui.Cmd, ui.Key2)+")", pageMode == PageCalendar, func() {
+					if state.PageMode.Peek() == PageCalendar {
+						state.PageMode.Set(PageTimeline)
+					} else {
+						state.OpenCalendar()
+					}
+				})
+				railBtn(iconPaperclip, "附件库", "附件库 ("+ui.ShortcutText(ui.Cmd, ui.Key3)+")", pageMode == PageAttachments, func() {
+					if state.PageMode.Peek() == PageAttachments {
+						state.PageMode.Set(PageTimeline)
+					} else {
+						state.OpenAttachments()
+					}
+				})
+				railBtn(iconLayers, "批量管理", "批量管理笔记 ("+ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyM)+")", batchMode, func() {
+					state.ToggleBatchMode()
+				})
+				railBtn(iconSearch, "搜索笔记", "搜索笔记 ("+ui.ShortcutText(ui.Cmd, ui.KeyK)+")", showSearch, func() {
+					next := !state.ShowSearch.Peek()
+					state.ShowSearch.Set(next)
+					if next {
+						state.PageMode.Set(PageTimeline)
+					}
+				})
+			})
+		})
+
+		ui.Box().Style(s.Grow(1))
+		ui.Box().Style(s.Width(28), s.Height(1), s.Background(colorBorder))
+
+		// Bottom User Avatar Menu
+		ui.Dynamic(func() {
+			u := state.User.Get()
+			display := "未连接"
+			initial := "M"
+			if u != nil {
+				if u.DisplayName != "" {
+					display = u.DisplayName
+				} else if u.Username != "" {
+					display = u.Username
+				}
+				runes := []rune(display)
+				if len(runes) > 0 {
+					initial = strings.ToUpper(string(runes[0]))
+				}
+			}
+
+			userMenu := func(menu *ui.Menu) {
+				menu.Item("立即同步云端数据").OnClick(func() { state.ManualRefresh() })
+				menu.Item("切换浅色 / 深色").OnClick(func() { state.ToggleTheme() })
+				menu.Separator()
+				menu.Item("外观与字体设置").OnClick(func() { state.OpenSettings(TabAppearance) })
+				menu.Item("AI 助手设置").OnClick(func() { state.OpenSettings(TabAI) })
+				menu.Item("快捷键与桌面设置").OnClick(func() { state.OpenSettings(TabShortcuts) })
+				menu.Item("账号与连接设置").OnClick(func() { state.OpenSettings(TabAccount) })
+				menu.Item("检查更新...").OnClick(func() { state.CheckForUpdates(true) })
+				if srv := state.Config.Peek().ServerURL; srv != "" {
+					menu.Separator()
+					menu.Item("打开网页端 Memos").OnClick(func() {
+						_ = mygo.Shell.OpenExternal(srv)
+					})
+				}
+			}
+
+			ui.Box().Style(s.Width(s.Fill), s.Padding(10, 0), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				avatarBtn := ui.ButtonBase().Style(
+					s.Width(30),
+					s.Height(30),
+					s.Radius(999),
+					s.Background(colorTagBg),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Hover(s.Background(colorSubtleHover)),
+				).Label("账号与设置").Tooltip(display + " · 账号与设置").Children(func() {
+					ui.Text(initial).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(colorTagText))
+				})
+				avatarBtn.PopoverMenuButton(userMenu, ui.PopoverMenuButtonOptions{
+					Placement: ui.Placement{Align: s.Start},
 				})
 			})
 		})
@@ -1668,12 +1857,15 @@ func insertSearchTag(qSig *ui.Signal[string], tag string) {
 func renderTimelineView(state *AppState, onPickFile func()) {
 	feedScroll := ui.NewScrollState()
 	pullStage := ui.NewSignal(0) // 0: idle, 1: pulling, 2: ready, 3: syncing
-	const pullThreshold float32 = 90
+	const (
+		pullThreshold float32 = 200
+		pullDeadzone  float32 = 24
+	)
 
-	springReturn := ui.Animation{Spring: ui.SpringOptions{Duration: 500 * time.Millisecond, Bounce: 0.44}}
-	springHold := ui.Animation{Spring: ui.SpringOptions{Duration: 420 * time.Millisecond, Bounce: 0.36}}
-	wheelPullAnim := ui.Animation{Spring: ui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0.28}}
-	fadeAnim := ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true}
+	springReturn := ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.28}}
+	springHold := ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.24}}
+	wheelPullAnim := ui.Animation{Spring: ui.SpringOptions{Duration: 130 * time.Millisecond, Bounce: 0.2}}
+	fadeAnim := ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true}
 
 	feedY := ui.NewAnimated(0, springReturn)
 	pillY := ui.NewAnimated(-18, springReturn)
@@ -1682,20 +1874,29 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 	iconRot := ui.NewAnimated(0, ui.Snappy)
 
 	var (
-		lastAutoLoad       time.Time
-		lastPullTime       time.Time
-		lastPullRefresh    time.Time
-		pullRefreshStarted time.Time
-		pullAccum          float32
-		pullGen            int
-		pullRefreshing     bool
+		lastAutoLoad        time.Time
+		lastPullTime        time.Time
+		lastPullRefresh     time.Time
+		lastScrolledAwayAt  time.Time
+		pullRefreshStarted  time.Time
+		pullAccum           float32
+		bottomAccum         float32
+		pullGen             int
+		pullRefreshing      bool
+		gestureStartedAtTop bool
 	)
 
 	rubberOffset := func(accum float32) float32 {
 		if accum <= 0 {
 			return 0
 		}
-		return ui.Rubberband(accum*1.35, 0, 0, 150)
+		return ui.Rubberband(accum*0.65, 0, 0, 140)
+	}
+	bottomRubber := func(accum float32) float32 {
+		if accum <= 0 {
+			return 0
+		}
+		return -ui.Rubberband(accum*0.9, 0, 0, 96)
 	}
 	setPullStage := func(stage int) {
 		if pullStage.Peek() != stage {
@@ -1704,6 +1905,7 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 	}
 	springBackIdle := func() {
 		pullAccum = 0
+		bottomAccum = 0
 		pullGen++
 		setPullStage(0)
 		iconRot.Stop()
@@ -1722,6 +1924,7 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 	}
 	triggerPullRefresh := func() {
 		pullAccum = 0
+		bottomAccum = 0
 		pullGen++
 		pullRefreshing = true
 		now := time.Now()
@@ -1745,7 +1948,7 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 
 	ui.Watch(func() bool { return state.Syncing.Get() }, func(syncing, prev bool) {
 		if prev && !syncing && pullRefreshing {
-			const minHold = 420 * time.Millisecond
+			const minHold = 300 * time.Millisecond
 			if elapsed := time.Since(pullRefreshStarted); elapsed < minHold {
 				time.AfterFunc(minHold-elapsed, func() {
 					state.post(finishPullRefresh)
@@ -1759,53 +1962,143 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 	ui.ScrollView().
 		TrackScroll(feedScroll).
 		OnScroll(func(ev ui.ScrollEvent) bool {
+			y := feedScroll.Y()
+			maxY := feedScroll.MaxY()
+
 			// Auto-load more local memos when scrolling near the bottom.
 			if ev.DY > 0 && time.Since(lastAutoLoad) > 220*time.Millisecond {
-				maxY := feedScroll.MaxY()
-				if maxY > 0 && feedScroll.Y() >= maxY-160 && len(state.Memos.Peek()) < state.TotalMatched.Peek() {
+				if maxY > 0 && y >= maxY-160 && len(state.Memos.Peek()) < state.TotalMatched.Peek() {
 					lastAutoLoad = time.Now()
 					state.ShowMoreLocal()
 				}
+			}
+
+			if y > 1 {
+				gestureStartedAtTop = false
+				lastScrolledAwayAt = time.Now()
 			}
 
 			if pullRefreshing {
 				return false
 			}
 
-			// Pull-to-refresh when already at the top and continuing to pull/scroll upward (DY < 0).
 			switch ev.Phase {
+			case ui.ScrollBegan:
+				gestureStartedAtTop = y <= 1
 			case ui.ScrollEnded:
-				if pullAccum >= pullThreshold && !state.Syncing.Peek() && time.Since(lastPullRefresh) > 2*time.Second {
+				if gestureStartedAtTop && pullAccum >= pullThreshold && !state.Syncing.Peek() && time.Since(lastPullRefresh) > 2*time.Second {
 					triggerPullRefresh()
-				} else if pullAccum > 0 {
+				} else if pullAccum > 0 || bottomAccum > 0 {
 					springBackIdle()
 				}
+				gestureStartedAtTop = false
 				return false
 			case ui.ScrollCanceled:
-				if pullAccum > 0 {
+				if pullAccum > 0 || bottomAccum > 0 {
 					springBackIdle()
 				}
+				gestureStartedAtTop = false
 				return false
 			}
 
-			if ev.DY > 0 || feedScroll.Y() > 1 {
-				if pullAccum > 0 {
-					springBackIdle()
-				}
+			if ev.Momentum {
 				return false
 			}
 
-			if ev.DY < 0 && !ev.Momentum && feedScroll.Y() <= 1 && !state.Syncing.Peek() && time.Since(lastPullRefresh) > 2*time.Second {
+			// Bottom elastic overscroll when already at the bottom edge.
+			if ev.DY > 0 && (maxY <= 0 || y >= maxY-1) {
+				if pullAccum > 0 {
+					springBackIdle()
+				}
 				now := time.Now()
-				if now.Sub(lastPullTime) > 700*time.Millisecond {
+				if now.Sub(lastPullTime) > 500*time.Millisecond {
+					bottomAccum = 0
+				}
+				lastPullTime = now
+				bottomAccum += ev.DY
+
+				target := bottomRubber(bottomAccum)
+				idleDelay := 260 * time.Millisecond
+				if ev.Phase == ui.ScrollNoPhase {
+					feedY.Animate(target, wheelPullAnim)
+					idleDelay = 140 * time.Millisecond
+				} else {
+					feedY.Jump(target)
+				}
+
+				pullGen++
+				gen := pullGen
+				time.AfterFunc(idleDelay, func() {
+					state.post(func() {
+						if gen == pullGen && bottomAccum > 0 && !pullRefreshing {
+							springBackIdle()
+						}
+					})
+				})
+				return false
+			}
+
+			if ev.DY > 0 || y > 1 {
+				if pullAccum > 0 || bottomAccum > 0 {
+					springBackIdle()
+				}
+				return false
+			}
+
+			// Top elastic overscroll & deliberate pull-to-refresh.
+			if ev.DY < 0 && y <= 1 {
+				if bottomAccum > 0 {
+					springBackIdle()
+				}
+				now := time.Now()
+				if now.Sub(lastPullTime) > 650*time.Millisecond {
 					pullAccum = 0
 				}
 				lastPullTime = now
+
+				// Prevent accidental triggers when scrolling back to the top from further down:
+				// - Trackpad: gesture must have started while already at the top.
+				// - Mouse wheel: require a brief pause after hitting top.
+				canTriggerRefresh := !state.Syncing.Peek() && time.Since(lastPullRefresh) > 2*time.Second
+				if ev.Phase == ui.ScrollNoPhase {
+					if time.Since(lastScrolledAwayAt) < 350*time.Millisecond {
+						canTriggerRefresh = false
+					}
+				} else if !gestureStartedAtTop {
+					canTriggerRefresh = false
+				}
+
 				prevStage := pullStage.Peek()
 				pullAccum += -ev.DY
 
 				offset := rubberOffset(pullAccum)
-				progress := pullAccum / pullThreshold
+				if !canTriggerRefresh {
+					// Still give gentle elastic top-edge bounce without showing/triggering refresh.
+					softOffset := ui.Rubberband(pullAccum*0.5, 0, 0, 56)
+					idleDelay := 260 * time.Millisecond
+					if ev.Phase == ui.ScrollNoPhase {
+						feedY.Animate(softOffset, wheelPullAnim)
+						idleDelay = 140 * time.Millisecond
+					} else {
+						feedY.Jump(softOffset)
+					}
+					pullGen++
+					gen := pullGen
+					time.AfterFunc(idleDelay, func() {
+						state.post(func() {
+							if gen == pullGen && pullAccum > 0 && !pullRefreshing {
+								springBackIdle()
+							}
+						})
+					})
+					return false
+				}
+
+				effective := pullAccum - pullDeadzone
+				if effective < 0 {
+					effective = 0
+				}
+				progress := effective / (pullThreshold - pullDeadzone)
 				if progress > 1 {
 					progress = 1
 				}
@@ -1818,26 +2111,23 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 					targetPillY = 14
 				}
 
-				// Mouse wheel / non-phased scroll animates with a spring and triggers once threshold is reached.
+				idleDelay := 300 * time.Millisecond
 				if ev.Phase == ui.ScrollNoPhase {
+					idleDelay = 220 * time.Millisecond
 					feedY.Animate(offset, wheelPullAnim)
 					pillY.Animate(targetPillY, wheelPullAnim)
 					pillScale.Animate(0.76+0.24*progress, wheelPullAnim)
 					pillOpacity.Animate(opacity, fadeAnim)
-					iconRot.Animate(pullAccum*2.6, wheelPullAnim)
+					iconRot.Animate(effective*1.8, wheelPullAnim)
 					if pullAccum >= pullThreshold {
 						triggerPullRefresh()
 						return false
 					}
 				} else {
-					if pullAccum >= pullThreshold*1.8 {
-						triggerPullRefresh()
-						return false
-					}
 					feedY.Jump(offset)
 					pillY.Jump(targetPillY)
 					pillOpacity.Jump(opacity)
-					iconRot.Jump(pullAccum * 2.6)
+					iconRot.Jump(effective * 1.8)
 					if pullAccum >= pullThreshold && prevStage < 2 {
 						pillScale.Play([]ui.Keyframe{
 							{At: 0, Value: 1.0},
@@ -1851,13 +2141,13 @@ func renderTimelineView(state *AppState, onPickFile func()) {
 
 				if pullAccum >= pullThreshold {
 					setPullStage(2)
-				} else if pullAccum >= pullThreshold*0.15 {
+				} else if pullAccum >= pullDeadzone {
 					setPullStage(1)
 				}
 
 				pullGen++
 				gen := pullGen
-				time.AfterFunc(650*time.Millisecond, func() {
+				time.AfterFunc(idleDelay, func() {
 					state.post(func() {
 						if gen == pullGen && pullAccum > 0 && !pullRefreshing {
 							springBackIdle()
@@ -2202,6 +2492,7 @@ func renderComposer(state *AppState, onPickFile func()) {
 				ta := ui.TextArea(state.Draft).
 					Placeholder("此刻的想法...").
 					Lines(2, 12).
+					OnPaste(func(text string) bool { return handleEditorPaste(state, text) }).
 					OnSubmit(func() { state.Publish(state.Draft.Peek(), false) })
 				ta.Style(edAttrs...)
 				state.RegisterEditorTextArea(state.Draft, ta)
@@ -2259,13 +2550,176 @@ func renderComposer(state *AppState, onPickFile func()) {
 	})
 }
 
+func attachmentExtBadge(a memos.Attachment) string {
+	if idx := strings.LastIndexByte(a.Filename, '.'); idx >= 0 && idx < len(a.Filename)-1 {
+		ext := strings.ToUpper(a.Filename[idx+1:])
+		if len(ext) <= 5 {
+			return ext
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(a.Type), "video/") {
+		ext := strings.ToUpper(strings.TrimPrefix(strings.ToLower(a.Type), "video/"))
+		if ext == "QUICKTIME" {
+			return "MOV"
+		}
+		if len(ext) <= 5 {
+			return ext
+		}
+	}
+	return "VIDEO"
+}
+
 func renderComposerPendingAttachments(state *AppState) {
 	ui.Show(func() bool { return len(state.PendingAttachments.Get()) > 0 }, func() {
 		ui.Dynamic(func() {
 			atts := state.PendingAttachments.Get()
-			ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+			client := state.clientFrom(state.Config.Peek())
+
+			var pendingImages []memos.Attachment
+			imgIndexByName := make(map[string]int)
+			for _, a := range atts {
+				if a.IsImage() {
+					imgIndexByName[a.Name] = len(pendingImages)
+					pendingImages = append(pendingImages, a)
+				}
+			}
+
+			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				for _, att := range atts {
 					a := att
+					attURL := client.AttachmentURL(a)
+
+					if a.IsImage() {
+						idx := imgIndexByName[a.Name]
+						state.EnsureThumbnail(attURL)
+						thumbSig := state.ThumbSignal(attURL)
+
+						ui.Box().Style(
+							s.Direction(s.Stacked),
+							s.Width(68),
+							s.Height(68),
+							s.Radius(8),
+							s.Overflow(s.Clip),
+							s.Background(colorSubtleBg),
+							s.BorderWidth(1),
+							s.BorderColor(colorBorder),
+						).Children(func() {
+							ui.ButtonBase().Style(
+								s.Width(s.Fill),
+								s.Height(s.Fill),
+								s.Padding(0),
+								s.Radius(0),
+								s.Background(s.Hex("#00000000")),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+							).Label("预览图片 " + a.Filename).Tooltip(a.Filename + " · 点击放大预览").OnClick(func() {
+								state.OpenLightbox(pendingImages, idx)
+							}).Children(func() {
+								ui.Dynamic(func() {
+									if bmp := thumbSig.Get(); bmp != nil {
+										ui.Image(bmp).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+									} else {
+										ui.Icon(iconImage).Style(s.Width(20), s.Height(20), s.TextColor(colorTextFaint))
+									}
+								})
+							})
+
+							ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(3)).Children(func() {
+								ui.ButtonBase().Style(
+									s.Width(18),
+									s.Height(18),
+									s.Radius(999),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Background(s.RGBA(20, 20, 19, 0.72)),
+									s.TextColor(s.Hex("#FFFFFF")),
+									s.Hover(s.Background(s.RGBA(20, 20, 19, 0.92))),
+								).Label("移除附件").Tooltip("移除 " + a.Filename).OnClick(func() {
+									state.RemovePendingAttachment(a.Name)
+								}).Children(func() {
+									ui.Icon(iconClose).Style(s.Width(10), s.Height(10))
+								})
+							})
+						})
+						continue
+					}
+
+					if a.IsVideo() {
+						badge := attachmentExtBadge(a)
+						ui.Box().Style(
+							s.Direction(s.Stacked),
+							s.Width(96),
+							s.Height(68),
+							s.Radius(8),
+							s.Overflow(s.Clip),
+							s.Background(s.Hex("#1C1917")),
+							s.BorderWidth(1),
+							s.BorderColor(colorBorder),
+						).Children(func() {
+							ui.ButtonBase().Style(
+								s.Width(s.Fill),
+								s.Height(s.Fill),
+								s.Padding(0),
+								s.Radius(0),
+								s.Background(s.Hex("#00000000")),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+							).Label("视频附件 " + a.Filename).Tooltip(a.Filename + " · 点击打开视频").OnClick(func() {
+								if attURL != "" {
+									_ = mygo.Shell.OpenExternal(attURL)
+								}
+							}).Children(func() {
+								ui.Box().Style(
+									s.Width(28),
+									s.Height(28),
+									s.Radius(999),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Background(s.RGBA(255, 255, 255, 0.22)),
+									s.TextColor(s.Hex("#FFFFFF")),
+								).Children(func() {
+									ui.Icon(iconPlay).Style(s.Width(12), s.Height(12))
+								})
+							})
+
+							ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Padding(3)).Children(func() {
+									ui.Text(badge).Style(
+										s.FontSize(9),
+										s.FontWeight(s.Semibold),
+										s.Padding(1, 4),
+										s.Radius(4),
+										s.Background(s.RGBA(0, 0, 0, 0.58)),
+										s.TextColor(s.Hex("#F5F5F4")),
+									)
+									ui.ButtonBase().Style(
+										s.Width(18),
+										s.Height(18),
+										s.Radius(999),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Background(s.RGBA(20, 20, 19, 0.72)),
+										s.TextColor(s.Hex("#FFFFFF")),
+										s.Hover(s.Background(s.RGBA(20, 20, 19, 0.92))),
+									).Label("移除附件").Tooltip("移除 " + a.Filename).OnClick(func() {
+										state.RemovePendingAttachment(a.Name)
+									}).Children(func() {
+										ui.Icon(iconClose).Style(s.Width(10), s.Height(10))
+									})
+								})
+
+								ui.Box().Style(
+									s.Width(s.Fill),
+									s.Padding(2, 5),
+									s.Background(s.RGBA(0, 0, 0, 0.58)),
+								).Children(func() {
+									ui.Text(a.Filename).Style(s.FontSize(9), s.TextColor(s.Hex("#F5F5F4")), s.MaxLines(1))
+								})
+							})
+						})
+						continue
+					}
+
 					ui.Row().Style(
 						s.Gap(6),
 						s.Padding(3, 9),
@@ -2439,19 +2893,15 @@ func renderComposerToolbar(state *AppState, onPickFile func(), closeFocusOnSave 
 func renderAttachmentsView(state *AppState) {
 	attScroll := ui.NewScrollState()
 	var lastAttLoad time.Time
-	ui.ScrollView().
-		TrackScroll(attScroll).
-		OnScroll(func(ev ui.ScrollEvent) bool {
-			if ev.DY > 0 && time.Since(lastAttLoad) > 220*time.Millisecond {
-				maxY := attScroll.MaxY()
-				if maxY > 0 && attScroll.Y() >= maxY-160 && state.AttVisibleLimit.Peek() < len(state.Attachments.Peek()) {
-					lastAttLoad = time.Now()
-					state.ShowMoreAttachments()
-				}
+	renderElasticScrollView(state, attScroll, func(ev ui.ScrollEvent, st *ui.ScrollState) {
+		if ev.DY > 0 && time.Since(lastAttLoad) > 220*time.Millisecond {
+			maxY := st.MaxY()
+			if maxY > 0 && st.Y() >= maxY-160 && state.AttVisibleLimit.Peek() < len(state.Attachments.Peek()) {
+				lastAttLoad = time.Now()
+				state.ShowMoreAttachments()
 			}
-			return false
-		}).
-		Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		}
+	}, []s.Attr{s.Width(s.Fill), s.Height(s.Fill)}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(24, 28, 40, 28)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Gap(16)).Children(func() {
 				ui.Dynamic(func() {
@@ -2637,8 +3087,9 @@ func RenderQuickCapture(state *AppState, onClose func()) {
 					edAttrs = append(edAttrs, s.Font(edFont))
 				}
 				ui.TextArea(state.QuickDraft).
-					Placeholder("记下此刻的灵感，支持 #多级/标签 与 Markdown...").
+					Placeholder("记下此刻的灵感，支持 #多级/标签 与 Markdown，可直接粘贴图片或文件...").
 					Lines(4, 8).
+					OnPaste(func(text string) bool { return handleEditorPaste(state, text) }).
 					OnSubmit(func() {
 						state.Publish(state.QuickDraft.Peek(), true)
 						if onClose != nil {
@@ -2648,12 +3099,20 @@ func RenderQuickCapture(state *AppState, onClose func()) {
 					Style(edAttrs...)
 			})
 
+			renderComposerPendingAttachments(state)
+
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 				ui.Dynamic(func() {
 					vis := state.DraftVisibility.Get()
-					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.TextColor(colorTextMuted)).Children(func() {
-						ui.Icon(visibilityIcon(vis)).Style(s.Width(12), s.Height(12))
-						ui.Text(visibilityLabel(vis)).Style(s.FontSize(12))
+					uploading := state.Uploading.Get()
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.TextColor(colorTextMuted)).Children(func() {
+						ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+							ui.Icon(visibilityIcon(vis)).Style(s.Width(12), s.Height(12))
+							ui.Text(visibilityLabel(vis)).Style(s.FontSize(12))
+						})
+						if uploading {
+							ui.Text("上传中...").Style(s.FontSize(11), s.TextColor(colorTagText))
+						}
 					})
 				})
 				ui.Row().Style(s.Gap(8)).Children(func() {

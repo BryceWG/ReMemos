@@ -350,6 +350,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 					}
 					ta := ui.TextArea(state.EditingDraft).
 						Lines(3, 14).
+						OnPaste(func(text string) bool { return handleEditorPaste(state, text) }).
 						OnSubmit(func() { state.SaveEdit(m) })
 					ta.Style(taStyle...)
 					state.RegisterEditorTextArea(state.EditingDraft, ta)
@@ -483,7 +484,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 							ui.ButtonBase().Style(collapseBtnStyle).Label("展开全文").OnClick(func() {
 								state.ToggleMemoExpanded(m.Name)
 							}).Children(func() {
-								ui.Text("展开").Style(s.FontSize(uiSize - 1), s.FontWeight(s.Medium))
+								ui.Text("展开").Style(s.FontSize(uiSize-1), s.FontWeight(s.Medium))
 								ui.Icon(iconChevronDown).Style(s.Width(12), s.Height(12))
 							})
 						})
@@ -499,7 +500,7 @@ func renderMemoCard(state *AppState, m memos.Memo) {
 								ui.ButtonBase().Style(collapseBtnStyle).Label("收起全文").OnClick(func() {
 									state.ToggleMemoExpanded(m.Name)
 								}).Children(func() {
-									ui.Text("收起").Style(s.FontSize(uiSize - 1), s.FontWeight(s.Medium))
+									ui.Text("收起").Style(s.FontSize(uiSize-1), s.FontWeight(s.Medium))
 									ui.Icon(iconChevronUp).Style(s.Width(12), s.Height(12))
 								})
 							})

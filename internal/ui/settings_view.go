@@ -29,7 +29,7 @@ func RenderSettingsView(state *AppState) {
 	testOKSig := ui.NewSignal(false)
 	formErrSig := ui.NewSignal("")
 
-	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	renderElasticScrollView(state, nil, nil, []s.Attr{s.Width(s.Fill), s.Height(s.Fill)}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(24, 28, 44, 28)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.Gap(16)).Children(func() {
 				// Page title + return button
@@ -927,6 +927,7 @@ func renderShortcutsTab(state *AppState, keySig, updateURLSig *ui.Signal[string]
 					desc string
 				}{
 					{ui.ShortcutText(ui.Cmd, ui.KeyK) + " / " + ui.ShortcutText(ui.Cmd, ui.KeyF), "打开或关闭搜索面板（支持 #标签 搜索）"},
+					{ui.ShortcutText(ui.Cmd, ui.KeyBackslash), "收起或展开侧边栏"},
 					{ui.ShortcutText(ui.Cmd, ui.KeyR), "立即同步云端笔记与标签"},
 					{ui.ShortcutText(ui.Cmd, ui.KeyB), "编辑器插入加粗 (**文字**)"},
 					{ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyL), "编辑器插入待办事项 (- [ ] )"},

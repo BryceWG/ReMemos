@@ -154,6 +154,7 @@ type Config struct {
 	SortBy             string        `json:"sortBy,omitempty"`
 	SortDesc           *bool         `json:"sortDesc,omitempty"`
 	ComposerPreview    bool          `json:"composerPreview,omitempty"`
+	SidebarCollapsed   bool          `json:"sidebarCollapsed,omitempty"`
 	CollapseHeight     *int          `json:"collapseHeight,omitempty"`
 	AutoCheckUpdate    *bool         `json:"autoCheckUpdate,omitempty"`
 	UpdateCheckURL     string        `json:"updateCheckUrl,omitempty"`
