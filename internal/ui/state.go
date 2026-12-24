@@ -18,6 +18,7 @@ import (
 	"rememos/internal/cache"
 	"rememos/internal/config"
 	"rememos/internal/fonts"
+	"rememos/internal/media"
 	"rememos/internal/memos"
 	"rememos/internal/updater"
 	"rememos/internal/vectorstore"
@@ -166,6 +167,7 @@ type AppState struct {
 	WeatherBusy        *ui.Signal[bool]
 	ComposerFocus      *ui.Signal[bool]
 	ComposerPreview    *ui.Signal[bool]
+	CompressUploads    *ui.Signal[bool]
 
 	// Memo editor state (used in floating Focus Edit modal & inline fallback)
 	EditingMemoID     *ui.Signal[string]
@@ -307,6 +309,7 @@ func NewAppState(cfg config.Config, initialDark bool) *AppState {
 		WeatherBusy:        ui.NewSignal(false),
 		ComposerFocus:      ui.NewSignal(false),
 		ComposerPreview:    ui.NewSignal(cfg.ComposerPreview),
+		CompressUploads:    ui.NewSignal(cfg.CompressUploads),
 		EditingMemoID:      ui.NewSignal(""),
 		EditingDraft:       ui.NewSignal(""),
 		EditingVisibility:  ui.NewSignal(vis),
@@ -1037,6 +1040,16 @@ func (a *AppState) ToggleComposerPreview() {
 	_ = config.Save(cfg)
 }
 
+// SetCompressUploads toggles and persists automatic image/video compression before upload.
+func (a *AppState) SetCompressUploads(enabled bool) {
+	cfg := a.Config.Peek()
+	cfg.CompressUploads = enabled
+	cfg.NormalizeDefaults()
+	a.CompressUploads.Set(enabled)
+	a.Config.Set(cfg)
+	_ = config.Save(cfg)
+}
+
 // ToggleSidebar collapses or expands the left sidebar and persists the preference.
 func (a *AppState) ToggleSidebar() {
 	a.SetSidebarCollapsed(!a.SidebarCollapsed.Peek())
@@ -1760,6 +1773,7 @@ func (a *AppState) UploadAttachments(filePaths []string) {
 		return
 	}
 	targetMemo := a.EditingMemoID.Peek()
+	compress := a.CompressUploads.Peek()
 	a.Uploading.Set(true)
 	a.ErrorMsg.Set("")
 	client := a.clientFrom(a.Config.Peek())
@@ -1767,10 +1781,44 @@ func (a *AppState) UploadAttachments(filePaths []string) {
 	a.runAsync("上传附件", func() {
 		uploaded := make([]memos.Attachment, 0, len(clean))
 		var firstErr error
+		var compressedCount int
+		var totalOrigBytes, totalCompBytes int64
 		for _, fp := range clean {
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-			att, err := client.UploadAttachmentFileForMemo(ctx, fp, targetMemo)
-			cancel()
+			var att *memos.Attachment
+			var err error
+			var thumbBytes []byte
+
+			if compress {
+				cctx, ccancel := context.WithTimeout(context.Background(), 180*time.Second)
+				comp := media.CompressFile(cctx, fp)
+				ccancel()
+				if comp.Compressed {
+					uctx, ucancel := context.WithTimeout(context.Background(), 120*time.Second)
+					if len(comp.Data) > 0 {
+						att, err = client.UploadAttachmentBytes(uctx, comp.Filename, comp.MediaType, comp.Data, targetMemo)
+						thumbBytes = comp.Data
+					} else if comp.TempPath != "" {
+						att, err = client.UploadAttachmentFileForMemo(uctx, comp.TempPath, targetMemo)
+					}
+					ucancel()
+					comp.Cleanup()
+					if err == nil {
+						compressedCount++
+						totalOrigBytes += comp.OriginalSize
+						totalCompBytes += comp.CompressedSize
+					}
+				} else {
+					comp.Cleanup()
+					uctx, ucancel := context.WithTimeout(context.Background(), 120*time.Second)
+					att, err = client.UploadAttachmentFileForMemo(uctx, fp, targetMemo)
+					ucancel()
+				}
+			} else {
+				uctx, ucancel := context.WithTimeout(context.Background(), 120*time.Second)
+				att, err = client.UploadAttachmentFileForMemo(uctx, fp, targetMemo)
+				ucancel()
+			}
+
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -1778,7 +1826,9 @@ func (a *AppState) UploadAttachments(filePaths []string) {
 				continue
 			}
 			if att.IsImage() {
-				if info, sErr := os.Stat(fp); sErr == nil && info.Size() <= 20*1024*1024 {
+				if len(thumbBytes) > 0 {
+					a.seedLocalThumb(client.AttachmentURL(*att), thumbBytes)
+				} else if info, sErr := os.Stat(fp); sErr == nil && info.Size() <= 20*1024*1024 {
 					if raw, rErr := os.ReadFile(fp); rErr == nil {
 						a.seedLocalThumb(client.AttachmentURL(*att), raw)
 					}
@@ -1800,7 +1850,13 @@ func (a *AppState) UploadAttachments(filePaths []string) {
 				return
 			}
 			if len(uploaded) == 1 {
-				a.Toast(fmt.Sprintf("已添加附件: %s", uploaded[0].Filename))
+				if compressedCount > 0 {
+					a.Toast(fmt.Sprintf("已压缩并添加附件: %s (%s → %s)", uploaded[0].Filename, media.FormatBytes(totalOrigBytes), media.FormatBytes(totalCompBytes)))
+				} else {
+					a.Toast(fmt.Sprintf("已添加附件: %s", uploaded[0].Filename))
+				}
+			} else if compressedCount > 0 {
+				a.Toast(fmt.Sprintf("已添加 %d 个附件（已压缩 %s → %s）", len(uploaded), media.FormatBytes(totalOrigBytes), media.FormatBytes(totalCompBytes)))
 			} else {
 				a.Toast(fmt.Sprintf("已添加 %d 个附件", len(uploaded)))
 			}
@@ -1814,16 +1870,31 @@ func (a *AppState) UploadAttachmentBytes(filename, mediaType string, data []byte
 		return
 	}
 	targetMemo := a.EditingMemoID.Peek()
+	compress := a.CompressUploads.Peek()
 	a.Uploading.Set(true)
 	a.ErrorMsg.Set("")
 	client := a.clientFrom(a.Config.Peek())
 
 	a.runAsync("上传剪贴板附件", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		uploadName := filename
+		uploadType := mediaType
+		uploadData := data
+		var comp media.Result
+		if compress {
+			cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+			comp = media.CompressBytes(cctx, filename, mediaType, data)
+			ccancel()
+			if comp.Compressed && len(comp.Data) > 0 {
+				uploadName = comp.Filename
+				uploadType = comp.MediaType
+				uploadData = comp.Data
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
-		att, err := client.UploadAttachmentBytes(ctx, filename, mediaType, data, targetMemo)
+		att, err := client.UploadAttachmentBytes(ctx, uploadName, uploadType, uploadData, targetMemo)
 		if err == nil && att.IsImage() {
-			a.seedLocalThumb(client.AttachmentURL(*att), data)
+			a.seedLocalThumb(client.AttachmentURL(*att), uploadData)
 		}
 		a.post(func() {
 			a.Uploading.Set(false)
@@ -1832,7 +1903,11 @@ func (a *AppState) UploadAttachmentBytes(filename, mediaType string, data []byte
 				return
 			}
 			a.recordUploadedAttachments(targetMemo, []memos.Attachment{*att})
-			a.Toast(fmt.Sprintf("已粘贴附件: %s", att.Filename))
+			if comp.Compressed {
+				a.Toast(fmt.Sprintf("已压缩并粘贴附件: %s (%s → %s)", att.Filename, media.FormatBytes(comp.OriginalSize), media.FormatBytes(comp.CompressedSize)))
+			} else {
+				a.Toast(fmt.Sprintf("已粘贴附件: %s", att.Filename))
+			}
 		})
 	})
 }

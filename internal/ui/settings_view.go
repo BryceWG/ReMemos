@@ -725,6 +725,24 @@ func renderEditorPrefsTab(state *AppState) {
 
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
 
+				// Auto-compress uploaded images & videos
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+						ui.Text("上传时自动压缩图片与视频").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorText))
+						ui.Text("开启后自动将大图与手机原图转为高画质 JPEG（长边上限 3072px，质量 90）、视频转为 1080p MP4（保留透明 PNG 与动图；压缩后不更小则保留原文件）。").Style(s.FontSize(12), s.TextColor(colorTextMuted))
+					})
+					renderThemeSwitch(state.CompressUploads, "上传时自动压缩图片与视频", func(on bool) {
+						state.SetCompressUploads(on)
+						if on {
+							state.Toast("已开启上传自动压缩")
+						} else {
+							state.Toast("已关闭上传自动压缩")
+						}
+					})
+				})
+
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorBorder))
+
 				// Auto-collapse height threshold for long memos
 				collapseH := state.CollapseHeight.Get()
 				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {

@@ -156,6 +156,7 @@ type Config struct {
 	ComposerPreview    bool          `json:"composerPreview,omitempty"`
 	SidebarCollapsed   bool          `json:"sidebarCollapsed,omitempty"`
 	CollapseHeight     *int          `json:"collapseHeight,omitempty"`
+	CompressUploads    bool          `json:"compressUploads,omitempty"`
 	AutoCheckUpdate    *bool         `json:"autoCheckUpdate,omitempty"`
 	UpdateCheckURL     string        `json:"updateCheckUrl,omitempty"`
 	AI                 AIConfig      `json:"ai,omitempty"`
